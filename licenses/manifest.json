@@ -1,0 +1,382 @@
+{
+  "python": "3.12.10",
+  "packages": {
+    "altgraph": {
+      "version": "0.17.5",
+      "role": "构建工具",
+      "metadata_license": "MIT",
+      "files": [
+        "packages/altgraph/LICENSE"
+      ],
+      "project": "https://pypi.org/project/altgraph/0.17.5/"
+    },
+    "flatbuffers": {
+      "version": "26.12.11",
+      "role": "环境依赖",
+      "metadata_license": "Apache 2.0",
+      "files": [
+        "packages/flatbuffers/LICENSE"
+      ],
+      "project": "https://pypi.org/project/flatbuffers/26.12.11/"
+    },
+    "mpmath": {
+      "version": "1.3.0",
+      "role": "环境依赖",
+      "metadata_license": "BSD",
+      "files": [
+        "packages/mpmath/LICENSE"
+      ],
+      "project": "https://pypi.org/project/mpmath/1.3.0/"
+    },
+    "numpy": {
+      "version": "2.5.5",
+      "role": "运行库",
+      "metadata_license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+      "files": [
+        "packages/numpy/LICENSE.txt",
+        "packages/numpy/numpy/_core/include/numpy/libdivide/LICENSE.txt",
+        "packages/numpy/numpy/_core/src/common/pythoncapi-compat/COPYING",
+        "packages/numpy/numpy/_core/src/highway/LICENSE",
+        "packages/numpy/numpy/_core/src/multiarray/dragon4_LICENSE.txt",
+        "packages/numpy/numpy/_core/src/npysort/x86-simd-sort/LICENSE.md",
+        "packages/numpy/numpy/_core/src/umath/svml/LICENSE",
+        "packages/numpy/numpy/fft/pocketfft/LICENSE.md",
+        "packages/numpy/numpy/linalg/lapack_lite/LICENSE.txt",
+        "packages/numpy/numpy/ma/LICENSE",
+        "packages/numpy/numpy/random/LICENSE.md",
+        "packages/numpy/numpy/random/src/distributions/LICENSE.md",
+        "packages/numpy/numpy/random/src/mt19937/LICENSE.md",
+        "packages/numpy/numpy/random/src/pcg64/LICENSE.md",
+        "packages/numpy/numpy/random/src/philox/LICENSE.md",
+        "packages/numpy/numpy/random/src/sfc64/LICENSE.md",
+        "packages/numpy/numpy/random/src/splitmix64/LICENSE.md"
+      ],
+      "project": "https://pypi.org/project/numpy/2.5.5/"
+    },
+    "onnxruntime-directml": {
+      "version": "1.24.4",
+      "role": "运行库",
+      "metadata_license": "MIT License",
+      "files": [
+        "packages/onnxruntime-directml/LICENSE",
+        "packages/onnxruntime-directml/ThirdPartyNotices.txt"
+      ],
+      "project": "https://pypi.org/project/onnxruntime-directml/1.24.4/"
+    },
+    "packaging": {
+      "version": "26.4",
+      "role": "环境依赖",
+      "metadata_license": "Apache-2.0 OR BSD-2-Clause",
+      "files": [
+        "packages/packaging/LICENSE",
+        "packages/packaging/LICENSE.APACHE",
+        "packages/packaging/LICENSE.BSD"
+      ],
+      "project": "https://pypi.org/project/packaging/26.4/"
+    },
+    "pefile": {
+      "version": "2024.8.26",
+      "role": "构建工具",
+      "metadata_license": "MIT",
+      "files": [
+        "packages/pefile/LICENSE"
+      ],
+      "project": "https://pypi.org/project/pefile/2024.8.26/"
+    },
+    "pillow": {
+      "version": "13.0.0",
+      "role": "运行库",
+      "metadata_license": "MIT-CMU",
+      "files": [
+        "packages/pillow/LICENSE"
+      ],
+      "project": "https://pypi.org/project/pillow/13.0.0/"
+    },
+    "pillow-heif": {
+      "version": "1.9.0",
+      "role": "运行库",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/pillow-heif/LICENSE.txt",
+        "packages/pillow-heif/LICENSES_bundled.txt"
+      ],
+      "project": "https://pypi.org/project/pillow-heif/1.9.0/"
+    },
+    "protobuf": {
+      "version": "7.37.1",
+      "role": "环境依赖",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/protobuf/LICENSE"
+      ],
+      "project": "https://pypi.org/project/protobuf/7.37.1/"
+    },
+    "pyinstaller": {
+      "version": "6.22.3",
+      "role": "构建工具",
+      "metadata_license": "GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones)",
+      "files": [
+        "packages/pyinstaller/COPYING.txt"
+      ],
+      "project": "https://pypi.org/project/pyinstaller/6.22.3/"
+    },
+    "pyinstaller-hooks-contrib": {
+      "version": "2026.11",
+      "role": "构建工具",
+      "metadata_license": "见随包文本",
+      "files": [
+        "packages/pyinstaller-hooks-contrib/LICENSE"
+      ],
+      "project": "https://pypi.org/project/pyinstaller-hooks-contrib/2026.11/"
+    },
+    "pypdf": {
+      "version": "7.4.2",
+      "role": "运行库",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/pypdf/LICENSE"
+      ],
+      "project": "https://pypi.org/project/pypdf/7.4.2/"
+    },
+    "pypdfium2": {
+      "version": "5.15.2",
+      "role": "运行库",
+      "metadata_license": "BSD-3-Clause, Apache-2.0, dependency licenses",
+      "files": [
+        "packages/pypdfium2/BUILD_LICENSES/SHARED/Apache-2.0.txt",
+        "packages/pypdfium2/BUILD_LICENSES/abseil.txt",
+        "packages/pypdfium2/BUILD_LICENSES/agg23.txt",
+        "packages/pypdfium2/BUILD_LICENSES/all_except_musl/llvm-libc.txt",
+        "packages/pypdfium2/BUILD_LICENSES/android/catapult.txt",
+        "packages/pypdfium2/BUILD_LICENSES/android/cpu_features.txt",
+        "packages/pypdfium2/BUILD_LICENSES/android/libunwind.txt",
+        "packages/pypdfium2/BUILD_LICENSES/cibw_musl/libgcc_and_libstdc++.txt",
+        "packages/pypdfium2/BUILD_LICENSES/dragonbox-Apache2-LLVM.txt",
+        "packages/pypdfium2/BUILD_LICENSES/dragonbox-Boost.txt",
+        "packages/pypdfium2/BUILD_LICENSES/fast_float.txt",
+        "packages/pypdfium2/BUILD_LICENSES/freetype.txt",
+        "packages/pypdfium2/BUILD_LICENSES/harfbuzz.txt",
+        "packages/pypdfium2/BUILD_LICENSES/highway.txt",
+        "packages/pypdfium2/BUILD_LICENSES/icu.txt",
+        "packages/pypdfium2/BUILD_LICENSES/lcms.txt",
+        "packages/pypdfium2/BUILD_LICENSES/libjpeg_turbo.ijg",
+        "packages/pypdfium2/BUILD_LICENSES/libjpeg_turbo.md",
+        "packages/pypdfium2/BUILD_LICENSES/libopenjpeg.txt",
+        "packages/pypdfium2/BUILD_LICENSES/libpng.txt",
+        "packages/pypdfium2/BUILD_LICENSES/libtiff.txt",
+        "packages/pypdfium2/BUILD_LICENSES/pbin_and_sbuild/brotli.txt",
+        "packages/pypdfium2/BUILD_LICENSES/pbin_and_sbuild/libyuv.txt",
+        "packages/pypdfium2/BUILD_LICENSES/pbin_musl/musl.txt",
+        "packages/pypdfium2/BUILD_LICENSES/pdfium-binaries.txt",
+        "packages/pypdfium2/BUILD_LICENSES/pdfium.txt",
+        "packages/pypdfium2/BUILD_LICENSES/simdutf.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/bigint.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/fdlibm.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/fp16.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/inspector_protocol.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/strongtalk.txt",
+        "packages/pypdfium2/BUILD_LICENSES/v8_xfa/v8.txt",
+        "packages/pypdfium2/BUILD_LICENSES/zlib.txt",
+        "packages/pypdfium2/LICENSES/Apache-2.0.txt",
+        "packages/pypdfium2/LICENSES/BSD-3-Clause.txt",
+        "packages/pypdfium2/LICENSES/CC-BY-4.0.txt"
+      ],
+      "project": "https://pypi.org/project/pypdfium2/5.15.2/"
+    },
+    "pyside6-essentials": {
+      "version": "6.12.1",
+      "role": "运行库",
+      "metadata_license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "files": [
+        "packages/pyside6-essentials/LicenseRef-Qt-Commercial.txt"
+      ],
+      "project": "https://pypi.org/project/pyside6-essentials/6.12.1/"
+    },
+    "pywin32-ctypes": {
+      "version": "0.2.3",
+      "role": "构建工具",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/pywin32-ctypes/LICENSE.txt"
+      ],
+      "project": "https://pypi.org/project/pywin32-ctypes/0.2.3/"
+    },
+    "rawpy": {
+      "version": "0.28.0",
+      "role": "运行库",
+      "metadata_license": "MIT",
+      "files": [
+        "packages/rawpy/LICENSE",
+        "packages/rawpy/LICENSE.LibRaw"
+      ],
+      "project": "https://pypi.org/project/rawpy/0.28.0/"
+    },
+    "send2trash": {
+      "version": "2.2.0",
+      "role": "运行库",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/send2trash/LICENSE"
+      ],
+      "project": "https://pypi.org/project/send2trash/2.2.0/"
+    },
+    "setuptools": {
+      "version": "84.2.1",
+      "role": "构建工具",
+      "metadata_license": "MIT",
+      "files": [
+        "packages/setuptools/LICENSE"
+      ],
+      "project": "https://pypi.org/project/setuptools/84.2.1/"
+    },
+    "shiboken6": {
+      "version": "6.12.1",
+      "role": "运行库",
+      "metadata_license": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+      "files": [
+        "packages/shiboken6/LicenseRef-Qt-Commercial.txt"
+      ],
+      "project": "https://pypi.org/project/shiboken6/6.12.1/"
+    },
+    "sympy": {
+      "version": "1.14.0",
+      "role": "环境依赖",
+      "metadata_license": "BSD",
+      "files": [
+        "packages/sympy/AUTHORS",
+        "packages/sympy/LICENSE"
+      ],
+      "project": "https://pypi.org/project/sympy/1.14.0/"
+    },
+    "imagecodecs": {
+      "version": "2026.11.11",
+      "role": "扩展图片解码",
+      "metadata_license": "BSD-3-Clause",
+      "files": [
+        "packages/imagecodecs/LICENSE",
+        "packages/imagecodecs/LICENSE-aom",
+        "packages/imagecodecs/LICENSE-bcdec",
+        "packages/imagecodecs/LICENSE-bitshuffle",
+        "packages/imagecodecs/LICENSE-blosc",
+        "packages/imagecodecs/LICENSE-blosc2",
+        "packages/imagecodecs/LICENSE-brotli",
+        "packages/imagecodecs/LICENSE-brunsli",
+        "packages/imagecodecs/LICENSE-bzip2",
+        "packages/imagecodecs/LICENSE-cfitsio",
+        "packages/imagecodecs/LICENSE-charls",
+        "packages/imagecodecs/LICENSE-dav1d",
+        "packages/imagecodecs/LICENSE-fastlz",
+        "packages/imagecodecs/LICENSE-giflib",
+        "packages/imagecodecs/LICENSE-hdf5",
+        "packages/imagecodecs/LICENSE-highway",
+        "packages/imagecodecs/LICENSE-isa-l",
+        "packages/imagecodecs/LICENSE-jpeg",
+        "packages/imagecodecs/LICENSE-jpegli",
+        "packages/imagecodecs/LICENSE-jpg_0xc3",
+        "packages/imagecodecs/LICENSE-jxrlib",
+        "packages/imagecodecs/LICENSE-lcms2",
+        "packages/imagecodecs/LICENSE-lerc",
+        "packages/imagecodecs/LICENSE-libaec",
+        "packages/imagecodecs/LICENSE-libaivf",
+        "packages/imagecodecs/LICENSE-libdeflate",
+        "packages/imagecodecs/LICENSE-libjpeg",
+        "packages/imagecodecs/LICENSE-libjpeg-turbo",
+        "packages/imagecodecs/LICENSE-libjxl",
+        "packages/imagecodecs/LICENSE-liblj92",
+        "packages/imagecodecs/LICENSE-liblzma",
+        "packages/imagecodecs/LICENSE-libmng",
+        "packages/imagecodecs/LICENSE-libpng",
+        "packages/imagecodecs/LICENSE-libspng",
+        "packages/imagecodecs/LICENSE-libtiff",
+        "packages/imagecodecs/LICENSE-libultrahdr",
+        "packages/imagecodecs/LICENSE-libwebp",
+        "packages/imagecodecs/LICENSE-libxml2",
+        "packages/imagecodecs/LICENSE-libyuv",
+        "packages/imagecodecs/LICENSE-lz4",
+        "packages/imagecodecs/LICENSE-lzf",
+        "packages/imagecodecs/LICENSE-lzfse",
+        "packages/imagecodecs/LICENSE-lzham",
+        "packages/imagecodecs/LICENSE-lzokay",
+        "packages/imagecodecs/LICENSE-meshoptimizer",
+        "packages/imagecodecs/LICENSE-mozjpeg",
+        "packages/imagecodecs/LICENSE-netcdf-c",
+        "packages/imagecodecs/LICENSE-openexr",
+        "packages/imagecodecs/LICENSE-openjpeg",
+        "packages/imagecodecs/LICENSE-openjph",
+        "packages/imagecodecs/LICENSE-openzl",
+        "packages/imagecodecs/LICENSE-pcodec",
+        "packages/imagecodecs/LICENSE-postgresql",
+        "packages/imagecodecs/LICENSE-qoi",
+        "packages/imagecodecs/LICENSE-rav1e",
+        "packages/imagecodecs/LICENSE-snappy",
+        "packages/imagecodecs/LICENSE-sperr",
+        "packages/imagecodecs/LICENSE-svt-av1",
+        "packages/imagecodecs/LICENSE-sz3",
+        "packages/imagecodecs/LICENSE-wavpack",
+        "packages/imagecodecs/LICENSE-zfp",
+        "packages/imagecodecs/LICENSE-zlib",
+        "packages/imagecodecs/LICENSE-zlib-ng",
+        "packages/imagecodecs/LICENSE-zopfli",
+        "packages/imagecodecs/LICENSE-zstd",
+        "packages/imagecodecs/PATENTS-rav1e"
+      ],
+      "project": "https://pypi.org/project/imagecodecs/2026.11.11/"
+    }
+  },
+  "models_sha256": {
+    "ch_PP-OCRv4_det_infer.onnx": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+    "ch_PP-OCRv4_rec_infer.onnx": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+    "u2netp.onnx": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"
+  },
+  "directml_dll_sha256": "b73972115320e906a49602f2027a3266622881b0d325ba685e0f165a9482a8d7",
+  "notices": {
+    "Qt/LGPL-3.0-only.txt": {
+      "url": "https://raw.githubusercontent.com/qt/qtbase/v6.12.1/LICENSES/LGPL-3.0-only.txt",
+      "sha256": "da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768"
+    },
+    "Qt/GPL-3.0-only.txt": {
+      "url": "https://raw.githubusercontent.com/qt/qtbase/v6.12.1/LICENSES/GPL-3.0-only.txt",
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    "Qt/GPL-2.0-only.txt": {
+      "url": "https://raw.githubusercontent.com/qt/qtbase/v6.12.1/LICENSES/GPL-2.0-only.txt",
+      "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+    },
+    "models/RapidOCR/LICENSE": {
+      "url": "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/LICENSE",
+      "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333"
+    },
+    "models/RapidOCR/MODEL_LICENSES.md": {
+      "url": "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/MODEL_LICENSES.md",
+      "sha256": "7eb62bd5765467f8b6f1b610054b414c0e21cb9e32b1b70fb487b13363e6798a"
+    },
+    "models/RapidOCR/default_models.yaml": {
+      "url": "https://raw.githubusercontent.com/RapidAI/RapidOCR/main/python/rapidocr/default_models.yaml",
+      "sha256": "90e0159dead16c21adbf000014a46043c981ae097f041d92d8b19a52c2f2ed9a"
+    },
+    "models/PaddleOCR/LICENSE": {
+      "url": "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/LICENSE",
+      "sha256": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+    },
+    "models/U-2-Net/LICENSE": {
+      "url": "https://raw.githubusercontent.com/xuebinqin/U-2-Net/master/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    "models/rembg/LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/danielgatis/rembg/main/LICENSE.txt",
+      "sha256": "90a3215072968fd304669c5389f04f1274a587abdd0507d99dead0f5511f8999"
+    },
+    "DirectML/LICENSE-CODE.txt": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+      "sha256": "903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c"
+    },
+    "DirectML/ThirdPartyNotices.txt": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+      "sha256": "2c95795c13ff48a58b6ed916f37901c23d964b5d9d601af422f17ad2172e7950"
+    },
+    "DirectML/LICENSE.txt": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+      "sha256": "a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d"
+    }
+  }
+}
