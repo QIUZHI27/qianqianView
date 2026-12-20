@@ -3,17 +3,17 @@ from PyInstaller.utils.hooks import collect_dynamic_libs, collect_data_files
 from PyInstaller.utils.win32 import versioninfo as vi
 
 version = vi.VSVersionInfo(
-    ffi=vi.FixedFileInfo(filevers=(1, 3, 0, 0), prodvers=(1, 3, 0, 0)),
+    ffi=vi.FixedFileInfo(filevers=(1, 4, 0, 0), prodvers=(1, 4, 0, 0)),
     kids=[
         vi.StringFileInfo([
             vi.StringTable("080404B0", [
                 vi.StringStruct("CompanyName", "千千看图"),
                 vi.StringStruct("FileDescription", "千千看图"),
-                vi.StringStruct("FileVersion", "1.3.0.0"),
+                vi.StringStruct("FileVersion", "1.4.0.0"),
                 vi.StringStruct("InternalName", "千千看图"),
                 vi.StringStruct("OriginalFilename", "千千看图.exe"),
                 vi.StringStruct("ProductName", "千千看图"),
-                vi.StringStruct("ProductVersion", "1.3"),
+                vi.StringStruct("ProductVersion", "1.4"),
             ])
         ]),
         vi.VarFileInfo([vi.VarStruct("Translation", [0x0804, 1200])]),

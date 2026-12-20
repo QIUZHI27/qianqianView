@@ -1,6 +1,6 @@
 """Edit a frozen selection and return only its physical pixels on acceptance."""
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QColorDialog, QDialog, QFrame, QHBoxLayout, QInputDialog, QMessageBox, QToolButton,
@@ -25,8 +25,13 @@ PATHS.update({
 class CaptureDialog(Grab):
     """The shot belongs to Grab. Coordinates for the editable marks are selection-relative."""
 
+    SWITCH = 12
+
     def __init__(self, screen):
         super().__init__(screen)
+        self.next_screen = None
+        self.screens = [screen]
+        self.source_screen = screen
         self.ink = QColor("#e43832")
         self.marks = []
         self.points = []
@@ -177,8 +182,26 @@ class CaptureDialog(Grab):
         self.image = None
         super().reject()
 
+    def event(self, event):
+        # Consume Tab before Qt uses it for focus navigation. Only the active
+        # screen has been captured, and a selection cannot be discarded by a key.
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Tab, Qt.Key_Backtab)
+                and len(self.screens) > 1 and self.source_screen in self.screens):
+            if not event.isAutoRepeat() and self.start is None and self.selection.isEmpty():
+                i = self.screens.index(self.source_screen)
+                step = -1 if event.key() == Qt.Key_Backtab or event.modifiers() & Qt.ShiftModifier else 1
+                self.next_screen = self.screens[(i + step) % len(self.screens)]
+                self.done(self.SWITCH)
+            return True
+        return super().event(event)
+
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Enter, Qt.Key_Return):
+        if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_A:
+            if self.start is None and not self.marks:
+                self.selection = self.rect()
+                self.place_bar()
+                self.update()
+        elif event.key() in (Qt.Key_Enter, Qt.Key_Return):
             self.accept()
         elif event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_Z:
             self.undo()
@@ -324,7 +347,8 @@ class CaptureDialog(Grab):
             p.setPen(Qt.white)
             color = self.sample.pixelColor(pt)
             px = self.pixels()
-            title = f"{px.width()} × {px.height()}" if not box.isEmpty() else "拖动框选    Esc 取消"
+            hint = "Tab 换屏  Ctrl+A 全选" if len(self.screens) > 1 else "拖动框选    Esc 取消"
+            title = f"{px.width()} × {px.height()}" if not box.isEmpty() else hint
             p.drawText(72, 17, title)
             p.drawText(72, 37, f"RGB  {color.red()}, {color.green()}, {color.blue()}")
             p.drawText(72, 56, color.name().upper())

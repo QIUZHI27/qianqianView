@@ -238,6 +238,12 @@ class InvoicePrint(BatchDialog):
             box.currentIndexChanged.connect(self._custom)
         for spin in (self.print_cols, self.print_rows):
             spin.valueChanged.connect(self._custom)
+        self.proof.changed.connect(self._custom)
+
+    def _placement_changed(self):
+        super()._placement_changed()
+        if not self._loading_placement and hasattr(self, "templates"):
+            self._custom()
 
     def _custom(self):
         self.templates.setCurrentIndex(len(self.TEMPLATES))
@@ -257,6 +263,8 @@ class InvoicePrint(BatchDialog):
         self.print_lines.setChecked(lines)
         self.print_direction.setCurrentIndex(orientation)
         self.print_align.setCurrentIndex(alignment)
+        # A fresh template supersedes local positions, not page ranges or copy counts.
+        self._copy_placement()
         self.templates.setCurrentIndex(index)
         self.layouts.button(index).setChecked(True)
 

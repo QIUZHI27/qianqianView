@@ -50,7 +50,7 @@ class Viewer12(TestCase):
                      self.win.brand_name.text().strip(),
                      self.win.home.findChild(QLabel, "headline").text()):
             self.assertEqual(name, "千千看图")
-        self.assertEqual(self.app.applicationVersion(), "1.3")
+        self.assertEqual(self.app.applicationVersion(), "1.4")
         self.win.open_paths([str(self.file)])
         self.assertTrue(self.win.windowTitle().endswith("千千看图"))
         self.assertEqual(self.win.windowTitle().count("千千看图"), 1)
@@ -299,7 +299,9 @@ class Viewer12(TestCase):
         w=self.win
         dlg=Preferences(w,w.config,main.DEFAULTS)
         dlg.applied.connect(w.apply_preferences)
-        self.assertEqual(dlg.tabs.count(),4)
+        self.assertEqual(dlg.tabs.count(),5)
+        self.assertEqual(dlg.tabs.tabText(4), "升级")
+        self.assertFalse(dlg.controls["online_check"].isChecked())
         dlg.controls["effect"].setCurrentIndex(6)
         self.assertFalse(dlg.sample.pixmap().isNull())
         dlg.controls["unique_save"].setChecked(True)
@@ -316,6 +318,30 @@ class Viewer12(TestCase):
         dlg.reject()
         self.assertTrue(w.config["unique_save"])
         dlg.deleteLater()
+
+    def test_classic_navigation_does_not_reassign_bare_home_end(self):
+        w = self.win
+        self.assertEqual([a.shortcut().toString() for a in (w.first_action,w.last_action)],
+                         ["Ctrl+Home","Ctrl+End"])
+        w.apply_preferences(dict(w.config, classic=False))
+        self.assertEqual([a.shortcut().toString() for a in (w.first_action,w.last_action)],
+                         ["Home","End"])
+
+    def test_close_cancels_update_and_removes_partial_file(self):
+        import updates
+        with patch.object(updates.ReleaseDialog, "request") as req:
+            self.win.check_updates()
+            dlg = self.win.findChild(updates.ReleaseDialog)
+            self.assertTrue(dlg.isVisible())
+            dlg.download = updates.Download(self.root / "sample.zip", 10, "0"*64)
+            path = Path(dlg.download.f.name)
+            self.assertTrue(path.exists())
+            preferences = Preferences(self.win, self.win.config, main.DEFAULTS)
+            updates.check(preferences)
+            req.assert_called_once()
+            self.win.close()
+            self.assertFalse(path.exists())
+            self.assertFalse(dlg.isVisible())
 
     def test_file_details_and_exif(self):
         w=self.win

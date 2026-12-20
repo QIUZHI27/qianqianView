@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -14,7 +15,7 @@ from zipfile import ZipFile
 HERE = Path(__file__).resolve().parent
 NSIS_SHA256 = "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
 APP = "千千看图"
-VERSION = "1.3"
+VERSION = "1.4"
 ICON_PNG = Path("_internal") / (APP + ".png")
 REQUIRED = {
     Path(APP + ".exe"),
@@ -144,7 +145,14 @@ def wizard_panel(work):
         raise OSError("无法写入千千看图安装向导侧栏。")
 
 
-def build(root, archive, output):
+def build(root, archive, output, sign_thumbprint=None):
+    signing = []
+    if sign_thumbprint is not None:
+        if not re.fullmatch(r"[0-9A-Fa-f]{40}", sign_thumbprint):
+            raise ValueError("代码签名证书指纹必须为 40 位十六进制数。")
+        if not shutil.which("signtool.exe"):
+            raise ValueError("请将 Windows SDK 的 signtool.exe 目录加入 PATH。")
+        signing = ["/DSIGN_THUMBPRINT=" + sign_thumbprint.upper()]
     if output.name.lower() == "setup.exe":
         raise ValueError("请使用包含产品名的安装文件名，避开通用 setup.exe 兼容性规则。")
     if output.exists() or output.suffix.lower() != ".exe":
@@ -166,7 +174,7 @@ def build(root, archive, output):
         compiler = work / "nsis-3.13" / "Bin" / "makensis.exe"
         subprocess.run(
             [str(compiler), "/NOCONFIG", "/INPUTCHARSET", "UTF8",
-             "/OUTPUTCHARSET", "UTF8", "/V3", "/WX", "setup.nsi"],
+             "/OUTPUTCHARSET", "UTF8", "/V3", "/WX", *signing, "setup.nsi"],
             cwd=work,
             env={**os.environ, "NSISDIR": str(compiler.parent.parent)},
             check=True,
@@ -181,6 +189,7 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path, help="含千千看图.exe 的构建目录")
     parser.add_argument("archive", type=Path, help="已下载的原版 nsis-3.13.zip")
     parser.add_argument("output", type=Path, help="新的安装 EXE 路径")
+    parser.add_argument("--sign-thumbprint", help="用于签署安装和卸载程序的当前用户代码签名证书指纹")
     args = parser.parse_args()
-    build(args.root.absolute(), args.archive.resolve(), args.output.resolve())
+    build(args.root.absolute(), args.archive.resolve(), args.output.resolve(), args.sign_thumbprint)
 

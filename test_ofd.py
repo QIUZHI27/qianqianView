@@ -94,6 +94,43 @@ def comparison_fixture():
     }
 
 
+def clip_fixture():
+    """Four independent image clips and two text runs on one self-contained page."""
+    data = comparison_fixture()
+    data["Doc_0/PublicRes.xml"] = data["Doc_0/PublicRes.xml"].replace("</Res>",
+        '<DrawParams><DrawParam ID="14" LineWidth="6" Cap="Round"/></DrawParams></Res>')
+    data["Doc_0/Page.xml"] = """<Page><Content><Layer ID="5">
+      <ImageObject ID="6" Boundary="10 10 50 30" ResourceID="4">
+        <Clips><Clip>
+          <Area><Path Boundary="0 0 35 30"><AbbreviatedData>M0 0L35 0L35 30L0 30C</AbbreviatedData></Path></Area>
+          <Area><Path Boundary="15 0 35 30"><AbbreviatedData>M0 0L0 30L35 30L35 0C</AbbreviatedData></Path></Area>
+        </Clip></Clips>
+      </ImageObject>
+      <ImageObject ID="7" Boundary="10 40 50 25" ResourceID="4">
+        <Clips><Clip><Area DrawParam="14" CTM="1 0 0 1 0 5">
+          <Path Boundary="0 0 50 20" Fill="false" Stroke="true"><AbbreviatedData>M8 10L42 10</AbbreviatedData></Path>
+        </Area></Clip></Clips>
+      </ImageObject>
+      <ImageObject ID="8" Boundary="70 10 30 30" ResourceID="4">
+        <Clips><Clip><Area>
+          <Path Boundary="2 2 12 26" CTM="0 1 -1 0 26 0"><AbbreviatedData>M0 0L26 0L26 26L0 26C</AbbreviatedData></Path>
+        </Area></Clip></Clips>
+      </ImageObject>
+      <ImageObject ID="9" Boundary="70 40 30 25" ResourceID="4">
+        <Clips><Clip><Area>
+          <Path Boundary="0 0 10 10"><AbbreviatedData>M15 0L20 0L20 20L15 20C</AbbreviatedData></Path>
+        </Area></Clip></Clips>
+      </ImageObject>
+      <TextObject ID="10" Boundary="110 10 20 30" Font="3" HScale="0.48" ReadDirection="90" Size="10">
+        <TextCode X="0" Y="9">ABC</TextCode>
+      </TextObject>
+      <TextObject ID="11" Boundary="105 49 30 25" Font="3" ReadDirection="90" CharDirection="90" Size="8">
+        <TextCode X="5" Y="2" DeltaY="16">AA</TextCode>
+      </TextObject>
+    </Layer></Content></Page>"""
+    return data
+
+
 class ConversionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -171,6 +208,62 @@ class ConversionTests(unittest.TestCase):
         self.assertLess(im.crop((100, 50, 1400, 200)).convert("L").getextrema()[0], 65)
         if "Arial" in QFontDatabase.families():
             self.assertIn("VECTOR", PdfReader(self.dest).pages[0].extract_text())
+
+    def test_clip_union_opposite_winding_and_drawparam_stroke(self):
+        self.write(clip_fixture())
+        self.convert()
+        im = self.raster()
+        blue, white = (0, 119, 255), (255, 255, 255)
+        for x in (160, 370, 560):
+            self.assertEqual(im.getpixel((x, 250)), blue)
+        # Area translation moves a horizontal stroked clip to y=550.
+        for point in ((155, 550), (300, 535), (300, 565)):
+            self.assertEqual(im.getpixel(point), blue)
+        for point in ((125, 550), (300, 475), (300, 605), (640, 250)):
+            self.assertEqual(im.getpixel(point), white)
+
+    def test_clip_boundary_after_rotation_and_empty_area(self):
+        self.write(clip_fixture())
+        self.convert()
+        im = self.raster()
+        self.assertEqual(im.getpixel((785, 250)), (0, 119, 255))
+        self.assertEqual(im.getpixel((910, 250)), (255, 255, 255))
+        self.assertEqual(im.getpixel((880, 550)), (255, 255, 255))
+
+    def test_vertical_advance_is_independent_of_horizontal_scale(self):
+        self.write(clip_fixture())
+        self.convert()
+        im = self.raster().convert("L")
+        for y in (140, 240, 340):
+            self.assertLess(im.crop((1100, y, 1170, y + 59)).getextrema()[0], 90)
+        # Explicit pitch still wins. A 90-degree glyph rotation keeps its narrow baseline.
+        self.assertLess(im.crop((1090, 670, 1188, 720)).getextrema()[0], 90)
+        self.assertEqual(im.crop((1090, 600, 1188, 660)).getextrema()[0], 255)
+
+    def test_embedded_jpeg2000_replacement_and_rotation(self):
+        from PIL import features
+        if not features.check_codec("jpg_2000"):
+            self.skipTest("Pillow was built without JPEG 2000")
+        data = fixture()
+        source = Image.new("RGB", (40, 40), "#0077ff")
+        source.paste("#ff9900", (0, 0, 20, 40))
+        encoded = BytesIO()
+        source.save(encoded, format="JPEG2000")
+        data["Doc/Res/Two.jp2"] = encoded.getvalue()
+        data["Doc/Resources.xml"] = data["Doc/Resources.xml"].replace(
+            "</MultiMedias>", '<MultiMedia ID="8" Type="Image" Format="JP2">'
+            '<MediaFile>Two.jp2</MediaFile></MultiMedia></MultiMedias>')
+        data["Doc/Pages/A.xml"] = """<Page><Content><Layer>
+          <ImageObject Boundary="20 20 40 40" CTM="0 40 -40 0 40 0" ResourceID="8" Substitution="1"/>
+        </Layer></Content></Page>"""
+        self.write(data)
+        self.convert()
+        im = self.raster()
+        # The PDF writer can quantize a nonuniform image during re-encoding.
+        for y, expected in [(310, (255, 153, 0)), (490, (0, 119, 255))]:
+            for actual, channel in zip(im.getpixel((400, y)), expected):
+                self.assertAlmostEqual(actual, channel, delta=2)
+        self.assertEqual(im.getpixel((660, 400)), (255, 255, 255))
 
     def test_pattern_step_flip_transform_and_stroke(self):
         data = comparison_fixture()

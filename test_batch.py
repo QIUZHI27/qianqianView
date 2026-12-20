@@ -10,7 +10,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
 from pypdf import PdfReader
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtTest import QTest
 from PySide6.QtPrintSupport import QPrinter
 from PySide6.QtWidgets import QApplication, QMessageBox
 import batch
@@ -51,6 +53,19 @@ class BatchTests(unittest.TestCase):
         self.assertEqual({p.name for p in plan.values()}, {"同名 (2).png", "同名 (3).png"})
         self.assertEqual(p.read_bytes(), b"unrelated")
 
+    def test_one_click_delete_first_character_from_camera_name(self):
+        f = self.root / "2-转向.jpg"
+        f.write_bytes(self.a.read_bytes())
+        d = batch.BatchDialog([f], mode="rename")
+        self.addCleanup(d.close)
+        self.assertEqual(d.table.item(0, 1).text(), f.name)
+        self.assertEqual((d.position.value(), d.delete_at.value(), d.delete_count.value()), (1, 1, 1))
+        d.delete_enabled.click()
+        self.assertEqual(d.table.item(0, 1).text(), "-转向.jpg")
+        batch.rename_files(d._plan())
+        self.assertFalse(f.exists())
+        self.assertEqual((self.root/"-转向.jpg").read_bytes(), self.a.read_bytes())
+
     def test_rename_toggles_restore_values_and_sort_preview(self):
         d = batch.BatchDialog(self.paths, mode="rename")
         self.addCleanup(d.close)
@@ -58,6 +73,7 @@ class BatchTests(unittest.TestCase):
         d.override_ext.click()
         d.new_extension.setText("jpg")
         d.insert_enabled.click()
+        d.position.setValue(0)
         d.insert.setText("_新")
         d.delete_enabled.click()
         d.delete_at.setValue(1)
@@ -174,6 +190,136 @@ class BatchTests(unittest.TestCase):
         d.anchor_grid.button(8).click()
         self.assertEqual(d.opacity.value(), 15)
         self.assertEqual(d.anchor.currentIndex(), 8)
+
+    def _proof(self, paths, rows=1):
+        d = batch.BatchDialog(paths, mode="print")
+        self.addCleanup(d.close)
+        d.resize(980, 720)
+        d.print_color.setCurrentIndex(0)
+        d.print_rows.setValue(rows)
+        d.show()
+        self.app.processEvents()
+        d._paint_proof()
+        self.assertTrue(d.proof.cells, d.proof.text())
+        return d
+
+    def _wheel(self, proof, index=0, delta=-120, modifier=Qt.NoModifier):
+        pt = proof.transform.map(proof.cells[index].clip.center()).toPoint()
+        event = QWheelEvent(pt, proof.mapToGlobal(pt), QPoint(), QPoint(0, delta),
+                            Qt.NoButton, modifier, Qt.NoScrollPhase, False)
+        self.app.sendEvent(proof, event)
+        self.assertTrue(event.isAccepted())
+
+    def test_print_direct_drag_keys_center_and_cancel(self):
+        d = self._proof(self.paths, 2)
+        p = d.proof
+        pt = p.transform.map(p.cells[0].bounds.center()).toPoint()
+        delta = QPoint(15, -16)
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, pt)
+        QTest.mouseMove(p, pt + delta)
+        self.assertFalse(p.grab().isNull())
+        self.assertEqual(d._target_path(), self.a)
+        self.assertEqual(d.proof_files.currentRow(), 0)
+        QTest.keyClick(p, Qt.Key_Escape)
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, pt + delta)
+        self.assertTrue(d.isVisible())
+        self.assertFalse(d.print_rules)
+        clip = p.transform.mapRect(p.cells[0].clip)
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, pt)
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, pt + delta)
+        self.assertEqual(d.shift_x.value(), round(1500 / clip.width()))
+        self.assertEqual(d.shift_y.value(), round(-1600 / clip.height()))
+        self.assertNotIn(self.b, d.print_rules)
+        offset = d.shift_x.value()
+        QTest.keyClick(p, Qt.Key_Left)
+        self.assertEqual(d.shift_x.value(), offset - 1)
+        d.proof_tools[2].click()
+        self.assertEqual((d.shift_x.value(), d.shift_y.value()), (0, 0))
+        d.reset_placement.click()
+        self.assertIsNone(d.print_rules[self.a].placement)
+
+    def test_print_preview_resize_scroll_and_rotation(self):
+        d = self._proof(self.paths, 2)
+        p = d.proof
+        src = p.cells[1]
+        handle = p._handle(src).center().toPoint()
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, handle)
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, handle-QPoint(12, 24))
+        self.assertEqual(d._target_path(), self.b)
+        w, h = d.print_width.value(), d.print_height.value()
+        self.assertLess(w, src.bounds.width())
+        self.assertAlmostEqual(2*w, h, delta=1)
+        self.assertAlmostEqual(src.bounds.x(), p.cells[1].bounds.x(), delta=src.clip.width()*.0051)
+        self.assertAlmostEqual(src.bounds.y(), p.cells[1].bounds.y(), delta=src.clip.height()*.0051)
+        self._wheel(p, 1, 120, Qt.ControlModifier)
+        self.assertEqual((d.print_angle.value(),d.print_width.value(),d.print_height.value()), (90, h, w))
+        d.proof_tools[0].click()
+        self.assertEqual(d.print_angle.value(), 0)
+        self._wheel(p, 1)
+        self.assertEqual((d.print_width.value(),d.print_height.value()), (round(w/1.1),round(h/1.1)))
+        self.assertEqual(d._print_layout(), batch.PrintLayout())
+        self.assertNotIn(self.a, d.print_rules)
+
+    def test_print_click_after_page_change_does_not_edit_stale_file(self):
+        d = self._proof(self.paths)
+        p = d.proof
+        pt = p.transform.map(p.cells[0].bounds.center()).toPoint()
+        QTest.mousePress(p, Qt.LeftButton, Qt.NoModifier, pt)
+        d.proof_page.setValue(2)
+        self.assertFalse(p.cells)
+        QTest.mouseRelease(p, Qt.LeftButton, Qt.NoModifier, pt - QPoint(30, 30))
+        self.assertFalse(d.print_rules)
+        d._paint_proof()
+        self.assertEqual(p.cells[0].path, self.b)
+        self._wheel(p)
+        self.assertEqual(d._target_path(), self.b)
+        d.proof_files.setCurrentRow(0)
+        self.assertEqual((d.proof_page.value(), d._target_path()), (1, self.a))
+        d._clear()
+        self.assertFalse(p.cells)
+        self.assertEqual(d.proof_files.count(), 0)
+
+    def test_print_document_override_has_own_angle_and_keeps_later_page(self):
+        doc = self._print_doc()
+        d = self._proof([self.a, doc, self.b])
+        d.proof_page.setValue(3)
+        d._paint_proof()
+        self.assertEqual(d.proof.cells[0].path, doc)
+        self._wheel(d.proof, delta=120, modifier=Qt.ControlModifier)
+        self.assertEqual(d.proof_page.value(), 3)
+        self.assertEqual(d.print_rules[doc].placement.rotation, 90)
+        self.assertEqual(d.proof.cells[0].angle, 90)
+        d.shift_x.setValue(5)
+        self.assertEqual(d.proof_page.value(), 3)
+        d.proof_page.setValue(2)
+        d._paint_proof()
+        self.assertEqual(d.proof.cells[0].angle, 90)
+        self.assertEqual(d.proof.cells[0].layout.shift_x, 5)
+        d.proof_page.setValue(4)
+        d._paint_proof()
+        self.assertEqual(d.proof.cells[0].angle, 0)
+        self.assertEqual(d.proof.cells[0].layout.shift_x, 0)
+        self.assertEqual(d._print_layout(), batch.PrintLayout())
+
+    def test_print_selection_offsets_with_margins_and_column_first(self):
+        d = self._proof(self.paths, 2)
+        d.print_cols.setValue(2)
+        d.print_flow.setCurrentIndex(1)
+        d.print_labels.setChecked(True)
+        d.print_gap.setValue(15)
+        d.print_direction.setCurrentIndex(1)
+        d._paint_proof()
+        p = d.proof
+        first, second = p.cells
+        self.assertEqual(first.clip.left(), second.clip.left())
+        self.assertGreater(second.clip.top(), first.clip.bottom())
+        self.assertIsNone(p.hit(p.transform.map(first.clip.center() +
+                                                (second.clip.center()-first.clip.center())/2)))
+        corner = p.transform.map(first.clip.topLeft()).toPoint()-QPoint(1,1)
+        self.assertIsNone(p.hit(corner))
+        QTest.mouseClick(p, Qt.LeftButton, Qt.NoModifier, p.transform.map(second.bounds.center()).toPoint())
+        self.assertEqual(d._target_path(), self.b)
+        self.assertFalse(d.print_rules)
 
     def test_individual_print_position_size_rotation_proof_and_pdf_agree(self):
         import pypdfium2 as pdfium
@@ -763,6 +909,49 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(rotated.size, (32, 18))
             self.assertNotIn(274, rotated.getexif())
 
+    def test_static_batch_readback_and_failure_atomicity(self):
+        target = self.root / "副本"
+        original = self.a.read_bytes()
+        for fmt in batch.FORMATS:
+            with self.subTest(fmt=fmt):
+                output = batch.convert_one(self.a, batch.Convert(fmt=fmt), target)
+                with Image.open(output) as check:
+                    self.assertEqual(check.format, fmt)
+                    check.load()
+        def wrong_size(image, opt, file):
+            Image.new("RGB", (2, 2)).save(file, "PNG")
+        with patch.object(batch, "encode", wrong_size), self.assertRaisesRegex(ValueError, "尺寸"):
+            batch.convert_one(self.a, batch.Convert(), self.root)
+        self.assertEqual(self.a.read_bytes(), original)
+        self.assertFalse(list(self.root.glob("*.part")))
+        self.assertEqual(set(self.root.glob("*.png")), set(self.paths))
+
+    def test_batch_thumbnail_matches_editor_and_preserves_alpha(self):
+        import images
+        img = Image.new("RGBA", (800,470), (120,40,60,47))
+        img.paste("#ffee00", (137, 110, 590, 224))
+        img.save(self.a)
+        dest = batch.convert_one(self.a, batch.Convert(size_mode=batch.THUMBNAIL_MODE), self.root)
+        expected = img.resize((100,58), images.resize_filter(img.size,(100,58)))
+        self.assertEqual(dest.read_bytes(), images.encode(expected,"png"))
+        with Image.open(dest) as out:
+            self.assertEqual(out.convert("RGBA").tobytes(), expected.tobytes())
+
+    def test_batch_and_print_convert_embedded_lab_profile_to_srgb(self):
+        from PIL import ImageCms
+        image = Image.new("LAB", (48,24), (140,185,166))
+        icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("LAB"))
+        lab = self.root / "颜色.tif"
+        image.save(lab, icc_profile=icc.tobytes())
+        expected = ImageCms.profileToProfile(image, icc, ImageCms.createProfile("sRGB"),
+                                            outputMode="RGB").getpixel((0,0))
+        converted = batch.convert_one(lab, batch.Convert(fmt="PNG"), self.root)
+        with Image.open(converted) as out:
+            self.assertEqual(out.convert("RGB").getpixel((0,0)), expected)
+            self.assertNotIn("icc_profile", out.info)
+        _, item = next(batch.print_items([lab], 240,120,0,1,False))
+        self.assertEqual(item.pixelColor(0,0).getRgb()[:3], expected)
+
     def test_formats_and_never_overwrite(self):
         original = self.a.read_bytes()
         for fmt, ext in batch.FORMATS.items():
@@ -884,6 +1073,7 @@ class BatchTests(unittest.TestCase):
         d.postfix.setText(" 新")
         d.remove_text.setText("色")
         d.delete_at.setValue(2)
+        d.delete_enabled.setChecked(True)
         d.delete_count.setValue(1)
         d.insert.setText("💡")
         d.position.setValue(1)

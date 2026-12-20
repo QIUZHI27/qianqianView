@@ -23,11 +23,12 @@ from PySide6.QtPrintSupport import QPrinter, QPrinterInfo, QPrintPreviewDialog
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialogButtonBox, QInputDialog, QTabWidget,
     QDialog, QFileDialog, QFontDialog, QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
+    QLineEdit, QListWidget, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
     QSlider, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from images import FORMATS as INPUT_FORMATS, natural, open_image, qimage
+from images import FORMATS as INPUT_FORMATS, natural, open_image, qimage, resize_filter
+from formats import managed
 from localdata import OFD_PREFIX, PRODUCT, SCRATCH_PREFIXES
 
 
@@ -275,10 +276,15 @@ def _check(size, count=1):
         raise ValueError("尺寸超限，请减小尺寸或分组处理。单边上限 65500，合成上限 6400 万像素。")
 
 
+def _oriented(frame):
+    # Convert the source colour space before dropping metadata, just like the viewer.
+    return managed(ImageOps.exif_transpose(frame))[0]
+
+
 def read_image(path):
     with open_image(path) as frame:
         _check(frame.size)
-        return ImageOps.exif_transpose(frame).convert("RGBA")
+        return _oriented(frame)
 
 
 def flatten(image, color="white"):
@@ -379,7 +385,7 @@ def _preview_image(path, opt):
         opt, _ = _target(Path(path), source, opt)
         if opt.preserve_animation and source.format == "PNG" and source.info.get("default_image"):
             source.seek(1)
-        return _apply(ImageOps.exif_transpose(source).convert("RGBA"), opt, {}), opt
+        return _apply(_oriented(source), opt, {}), opt
 
 
 def _apply(image, opt, cache, count=None):
@@ -406,7 +412,7 @@ def _apply(image, opt, cache, count=None):
         if m == 6:
             image = ImageOps.fit(image, (w, h), Image.Resampling.LANCZOS)
         elif (w, h) != image.size:
-            image = image.resize((w, h), Image.Resampling.LANCZOS)
+            image = image.resize((w, h), resize_filter(image.size, (w, h)))
     if opt.mark or opt.logo:
         if image.size not in cache:
             if opt.logo:
@@ -451,7 +457,7 @@ def _tiff_pages(source, opt, file, tick):
                 tick("逐页处理", i, count)
             source.seek(i)
             _check(source.size)
-            page = _apply(ImageOps.exif_transpose(source).convert("RGBA"), opt, {})
+            page = _apply(_oriented(source), opt, {})
             sizes.append(page.size)
             page.save(writer, format="TIFF")
             writer.newFrame()
@@ -480,8 +486,22 @@ def convert_one(path, opt, folder, tick=None, notes=None):
         opt, ext = _target(path, source, opt)
         filename = path.stem + opt.suffix + ext
         if not opt.preserve_animation or not getattr(source, "is_animated", False):
-            image = _apply(ImageOps.exif_transpose(source).convert("RGBA"), opt, {})
-            return export_file(folder, filename, lambda file: encode(image, opt, file))
+            image = _apply(_oriented(source), opt, {})
+
+            def write_still(file):
+                encode(image, opt, file)
+                file.flush()
+                file.seek(0)
+                with Image.open(file) as check:
+                    expected = (256, 256) if opt.fmt == "ICO" else image.size
+                    if check.size != expected or check.format != opt.fmt:
+                        raise ValueError("输出格式或尺寸与设置不符，已取消保存。")
+                    if check.width * check.height <= 2_000_000:
+                        check.load()
+                    else:
+                        check.verify()
+
+            return export_file(folder, filename, write_still)
         if source.format == "TIFF" and opt.fmt == "TIFF":
             return export_file(folder, filename, lambda file: _tiff_pages(source, opt, file, tick))
         if source.format not in ("GIF", "PNG", "WEBP", "AVIF"):
@@ -519,6 +539,10 @@ def convert_one(path, opt, folder, tick=None, notes=None):
 
 def encode(image, opt, file):
     fmt = opt.fmt
+    if fmt == "PNG" and image.width * image.height <= 2_000_000:
+        from images import encode as encode_still
+        file.write(encode_still(image, "png"))
+        return
     if fmt in ("JPEG", "BMP"):
         image = flatten(image)
     elif fmt == "ICO":
@@ -728,17 +752,17 @@ def _print_stream(paths, width, height, first, stop, fill, rules, layout, dpi, p
             break
         path = Path(path)
         rule = rules.get(path, PrintRule())
+        placement = rule.placement or layout
         if path.suffix.lower() not in DOCUMENTS:
-            placement = rule.placement or layout
             pages = print_sequence(1, rule)
             if offset + len(pages) > first:
                 with open_image(path) as source:
                     _check(source.size)
                     dx, dy = _image_dpi(source)
-                    frame = ImageOps.exif_transpose(source)
+                    frame = _oriented(source)
                     if source.getexif().get(274) in (5, 6, 7, 8):
                         dx, dy = dy, dx
-                    image = qimage(frame.convert("RGBA"))
+                    image = qimage(frame)
                 w, h = image.width() * dpi / dx, image.height() * dpi / dy
                 angle = _print_rotation(placement, w, h, width, height)
                 if angle:
@@ -746,7 +770,7 @@ def _print_stream(paths, width, height, first, stop, fill, rules, layout, dpi, p
                     image = image.transformed(QTransform().rotate(angle), Qt.SmoothTransformation)
                 w, h = _rotated_bounds(angle, w, h)
                 for _ in pages[max(0, first-offset):stop-offset]:
-                    yield path.name, image, w, h, rule.placement
+                    yield path.name, image, w, h, rule.placement, path, angle
             offset += len(pages)
             continue
         with print_document(path, passwords.get(path)) as doc:
@@ -756,17 +780,23 @@ def _print_stream(paths, width, height, first, stop, fill, rules, layout, dpi, p
                     w, h = page.get_size()
                     if not (0 < w < 1e7 and 0 < h < 1e7):
                         raise ValueError(f"{path.name} 第 {index+1} 页尺寸无效。")
-                    angle = _print_rotation(layout, w, h, width, height)
+                    angle = _print_rotation(placement, w, h, width, height)
                     w, h = _rotated_bounds(angle, w, h)
-                    zoom = (dpi / 72 * layout.percent / 100 if layout.percent else
-                            (max if fill else min)(width / w, height / h))
+                    if placement.width_px and placement.height_px:
+                        zoom = max(placement.width_px / w, placement.height_px / h)
+                    elif placement.percent:
+                        zoom = dpi / 72 * placement.percent / 100
+                    else:
+                        crop = placement.fill if rule.placement else fill
+                        zoom = (max if crop else min)(width / w, height / h)
                     zoom = min(zoom, math.sqrt(16_000_000 / (w*h)), 16000 / max(w, h))
                     turn = angle if angle % 90 == 0 else 0
                     with closing(page.render(scale=zoom, rotation=turn, draw_annots=layout.annots)) as bmp:
                         rendered = qimage(bmp.to_pil())
                     if angle != turn:
                         rendered = rendered.transformed(QTransform().rotate(angle), Qt.SmoothTransformation)
-                yield f"{path.name} · {index + 1}", rendered, w * dpi / 72, h * dpi / 72, None
+                yield (f"{path.name} · {index + 1}", rendered, w * dpi / 72, h * dpi / 72,
+                       rule.placement, path, angle)
             offset += len(pages)
 
 
@@ -774,12 +804,21 @@ def print_items(paths, width, height, first, stop, fill, rules=None, layout=None
     """Yield print preview items in the order they will be laid out."""
     with closing(_print_stream(paths, width, height, first, stop, fill, rules or {},
                                layout or PrintLayout(), 72, passwords or {})) as items:
-        for label, image, _, _, _ in items:
+        for label, image, *_ in items:
             yield label, image
 
 
+@dataclass(frozen=True)
+class _PrintCell:
+    path: Path
+    clip: QRectF
+    bounds: QRectF
+    angle: int
+    layout: PrintLayout
+
+
 def print_pages(printer, paths, cols=1, rows=1, gap=3, fill=False, labels=False,
-                rules=None, layout=None, passwords=None, *, proof_page=None):
+                rules=None, layout=None, passwords=None, *, proof_page=None, proof_cells=None):
     if not paths or min(cols, rows) < 1:
         raise ValueError("请先添加文件，并检查行列数。")
     layout = layout or PrintLayout()
@@ -813,7 +852,7 @@ def print_pages(printer, paths, cols=1, rows=1, gap=3, fill=False, labels=False,
                               rules or {}, layout, dpi, passwords or {})
         with closing(items):
             count = 0
-            for count, (label, image, native_w, native_h, override) in enumerate(items, 1):
+            for count, (label, image, native_w, native_h, override, path, angle) in enumerate(items, 1):
                 # begin() creates the first sheet and may truncate a PDF destination.
                 if count == 1:
                     printer.setCreator(PRODUCT)
@@ -868,7 +907,13 @@ def print_pages(printer, paths, cols=1, rows=1, gap=3, fill=False, labels=False,
                 dy = (h-caption-rh) * (1 - (alignment // 3) / 2)
                 dx += w * placement.shift_x / 100
                 dy += (h-caption) * placement.shift_y / 100
-                painter.drawImage(QRectF(x+dx, y+dy, rw, rh), image)
+                bounds = QRectF(x+dx, y+dy, rw, rh)
+                painter.drawImage(bounds, image)
+                if proof_page is not None and proof_cells is not None:
+                    # Keep the actual device coordinates, including its non-printable margins.
+                    clip = QRectF(x, y, w, h-caption).translated(page.x(), page.y())
+                    proof_cells.append(_PrintCell(path, clip, bounds.translated(page.x(), page.y()),
+                                                  angle, placement))
                 painter.restore()
                 if labels:
                     painter.drawText(QRectF(x, y+h-caption, w, caption), Qt.AlignmentFlag.AlignCenter, label)
@@ -879,6 +924,187 @@ def print_pages(printer, paths, cols=1, rows=1, gap=3, fill=False, labels=False,
             painter.end()
     if proof_page is not None:
         return proof
+
+
+class _PrintProof(QLabel):
+    """Interact with the same clipped rectangles used to draw the printed sheet."""
+    selected = Signal(object)
+    changed = Signal(object, object)
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAccessibleName("打印排版预览")
+        self.setMouseTracking(True)
+        self.setToolTip("拖动移位，拖右下角或滚轮缩放，按住 Ctrl 滚动旋转 90°。方向键微调，Esc 取消拖动。")
+        self.active = self.gesture = None
+        self.cells = []
+
+    def invalidate(self):
+        self.cells = []
+        self.gesture = None
+        self.unsetCursor()
+        self.update()
+
+    def set_sheet(self, sheet, size, cells, active):
+        self.setPixmap(QPixmap.fromImage(sheet).scaled(
+            self.contentsRect().size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        pix = self.pixmap()
+        origin = self.contentsRect().center() - pix.rect().center()
+        self.transform = QTransform().translate(origin.x(), origin.y()).scale(
+            pix.width() / size.width(), pix.height() / size.height())
+        self.cells, self.active = cells, active
+        self.update()
+
+    def hit(self, pos):
+        for cell in self.cells:
+            if self.transform.mapRect(cell.clip).contains(pos):
+                return cell
+
+    def _handle(self, cell):
+        bounds = self.transform.mapRect(cell.bounds.intersected(cell.clip))
+        if min(bounds.width(), bounds.height()) < 15:
+            return QRectF()
+        return QRectF(bounds.right()-9, bounds.bottom()-9, 10, 10)
+
+    def _scaled(self, cell, factor):
+        w, h = cell.bounds.width(), cell.bounds.height()
+        factor = max(1 / min(w, h), min(factor, 65500 / max(w, h)))
+        return replace(cell.layout, percent=0, custom_percent=False, fill=False,
+                       width_px=min(65500, round(w*factor)), height_px=min(65500, round(h*factor)))
+
+    def rotate(self, cell, step):
+        src = cell.layout
+        self.changed.emit(cell.path, replace(src, rotation=(cell.angle+step) % 360,
+                                           auto_rotate=False, width_px=src.height_px, height_px=src.width_px))
+
+    def wheelEvent(self, event):
+        cell = self.hit(event.position())
+        delta = event.angleDelta().y()
+        if not cell or not delta or self.gesture:
+            event.ignore()
+            return
+        step = 1 if delta > 0 else -1
+        self.selected.emit(cell.path)
+        if event.modifiers() & Qt.ControlModifier:
+            self.rotate(cell, 90*step)
+        else:
+            self.changed.emit(cell.path, self._scaled(cell, 1.1**step))
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return
+        pos = event.position()
+        cell = self.hit(pos)
+        if cell:
+            self.selected.emit(cell.path)
+            resize = self._handle(cell).contains(pos)
+            self.gesture = cell, pos, resize, cell.layout, cell.bounds
+            self.setCursor(Qt.SizeFDiagCursor if resize else Qt.ClosedHandCursor)
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        pos = event.position()
+        if not self.gesture:
+            cell = self.hit(pos)
+            self.setCursor(Qt.SizeFDiagCursor if cell and self._handle(cell).contains(pos)
+                           else Qt.OpenHandCursor if cell else Qt.ArrowCursor)
+            return
+        cell, start, resize, _, _ = self.gesture
+        bounds, src = QRectF(cell.bounds), cell.layout
+        dx = (pos.x()-start.x()) / self.transform.m11()
+        dy = (pos.y()-start.y()) / self.transform.m22()
+        w, h = cell.clip.width(), cell.clip.height()
+        if (pos-start).manhattanLength() < 2:
+            item = src
+        elif resize:
+            # The opposite corner remains stationary. Respect the selected alignment.
+            factor = 1 + (dx*bounds.width() + dy*bounds.height()) / (
+                bounds.width()**2 + bounds.height()**2)
+            item = self._scaled(cell, factor)
+            dx = (item.width_px - bounds.width()) * (1 - src.alignment%3 / 2)
+            dy = (item.height_px - bounds.height()) * (1 - src.alignment//3 / 2)
+            item = replace(item, shift_x=max(-100, min(100, round(src.shift_x+100*dx/w))),
+                           shift_y=max(-100, min(100, round(src.shift_y+100*dy/h))))
+            bounds.translate((item.shift_x-src.shift_x)*w/100-dx, (item.shift_y-src.shift_y)*h/100-dy)
+            bounds.setWidth(item.width_px)
+            bounds.setHeight(item.height_px)
+        else:
+            # Leave a portion visible so an image can always be dragged back.
+            def shift(value, delta, side, start, end, lower, upper):
+                margin = min(side, end-start) * .08
+                low = math.ceil(value + (lower+margin-end)*100/side)
+                high = math.floor(value + (upper-margin-start)*100/side)
+                return max(-100, min(100, max(low, min(high, round(value+delta*100/side)))))
+
+            item = replace(src, shift_x=shift(src.shift_x, dx, w, bounds.left(), bounds.right(),
+                                              cell.clip.left(), cell.clip.right()),
+                           shift_y=shift(src.shift_y, dy, h, bounds.top(), bounds.bottom(),
+                                         cell.clip.top(), cell.clip.bottom()))
+            bounds.translate((item.shift_x-src.shift_x)*w/100, (item.shift_y-src.shift_y)*h/100)
+        self.gesture = cell, start, resize, item, bounds
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if self.gesture and event.button() == Qt.LeftButton:
+            self.mouseMoveEvent(event)
+            cell, _, _, item, _ = self.gesture
+            self.gesture = None
+            self.unsetCursor()
+            self.update()
+            if item != cell.layout:
+                self.changed.emit(cell.path, item)
+
+    def keyPressEvent(self, event):
+        if self.gesture and event.key() == Qt.Key_Escape:
+            self.gesture = None
+            self.unsetCursor()
+            self.update()
+            return
+        cell = next((c for c in self.cells if c.path == self.active), None)
+        move = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+        if cell and not self.gesture and event.key() in move:
+            x, y = move[event.key()]
+            src = cell.layout
+            self.changed.emit(cell.path, replace(src,
+                              shift_x=max(-100, min(100, src.shift_x+x)),
+                              shift_y=max(-100, min(100, src.shift_y+y))))
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.cells or not self.active:
+            return
+        with QPainter(self) as painter:
+            for cell in self.cells:
+                if cell.path != self.active:
+                    continue
+                clip = self.transform.mapRect(cell.clip)
+                painter.setPen(QPen(QColor("#4f91cc"), 1, Qt.DashLine))
+                painter.drawRect(clip)
+                target = cell.bounds
+                if self.gesture and self.gesture[0] is cell:
+                    target = self.gesture[4]
+                    # Reuse the on-screen pixels while dragging, and render from source on release.
+                    if target != cell.bounds:
+                        painter.save()
+                        painter.setClipRect(clip)
+                        painter.fillRect(clip, Qt.white)
+                        pix = self.pixmap()
+                        source = self.transform.mapRect(cell.bounds.intersected(cell.clip))
+                        source.translate(-self.transform.dx(), -self.transform.dy())
+                        visible = cell.bounds.intersected(cell.clip)
+                        scale = target.width() / cell.bounds.width()
+                        ghost = QRectF(target.x() + (visible.x()-cell.bounds.x())*scale,
+                                       target.y() + (visible.y()-cell.bounds.y())*scale,
+                                       visible.width()*scale, visible.height()*scale)
+                        painter.drawPixmap(self.transform.mapRect(ghost), pix, source)
+                        painter.restore()
+                painter.setPen(QPen(QColor("#146ac5"), 1.5))
+                painter.drawRect(self.transform.mapRect(target.intersected(cell.clip)))
+                painter.fillRect(self._handle(replace(cell, bounds=target)), QColor("#146ac5"))
 
 
 class _Cancelled(Exception):
@@ -1113,7 +1339,10 @@ class BatchDialog(QDialog):
         self._build_proof()
         self.print_bar = QWidget()
         self.proof_toggle = _button("打印预览", self._toggle_proof)
-        controls = _line(self.proof_toggle, _button("全选", self.table.selectAll),
+        self.proof_tools = (_button("左转 90°", lambda: self._turn_proof(-90)),
+                            _button("右转 90°", lambda: self._turn_proof(90)),
+                            _button("居中", self._center_proof))
+        controls = _line(self.proof_toggle, *self.proof_tools, _button("全选", self.table.selectAll),
                          _button("修改所选", self._edit_print_row),
                          _button("批量设置", lambda: self._edit_print_row(every=True)),
                          _button("文档密码", self._print_password))
@@ -1246,7 +1475,7 @@ class BatchDialog(QDialog):
                         if img.getexif().get(274) in (5, 6, 7, 8):
                             size = size[::-1]
                         self._set_pixel_size(*size)
-                    thumb = ImageOps.exif_transpose(img).convert("RGBA")
+                    thumb = _oriented(img)
                     item.setIcon(QIcon(QPixmap.fromImage(qimage(thumb))))
             except Exception as exc:
                 item.setToolTip(f"{self._paths[i]}\n无法预览图片 · {exc}")
@@ -1261,18 +1490,36 @@ class BatchDialog(QDialog):
         pane = QWidget()
         box = QVBoxLayout(pane)
         box.setContentsMargins(0, 0, 0, 0)
-        self.proof = QLabel()
+        self._proof_picking = False
+        self.proof = _PrintProof()
+        self.proof.selected.connect(self._select_proof)
+        self.proof.changed.connect(self._edit_proof)
         self.proof.setTextFormat(Qt.PlainText)
         self.proof.setWordWrap(True)
         self.proof.setAlignment(Qt.AlignCenter)
         self.proof.setStyleSheet("background:#e8edf4;color:#465773;padding:6px;")
         self.proof.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        box.addWidget(self.proof, 1)
+        sheet = QHBoxLayout()
+        self.proof_files = QListWidget()
+        self.proof_files.setAccessibleName("打印文件")
+        self.proof_files.setFixedWidth(112)
+        self.proof_files.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.proof_files.setTextElideMode(Qt.ElideMiddle)
+        self.proof_files.setUniformItemSizes(True)
+        self.proof_files.setSpacing(2)
+        self.proof_files.setStyleSheet("QListWidget::item{padding:5px 1px}"
+                                       "QListWidget::item:selected{background:#2169bc;color:white}")
+        self.proof_files.currentRowChanged.connect(self._select_proof_row)
+        sheet.addWidget(self.proof_files)
+        sheet.addWidget(self.proof, 1)
+        box.addLayout(sheet, 1)
         self.proof_page = QSlider(Qt.Horizontal)
         self.proof_page.setRange(1, 1)
         self.proof_page.setAccessibleName("预览页码")
         self.proof_page.valueChanged.connect(self._queue_proof)
         self.proof_label = QLabel()
+        self.proof_label.setAlignment(Qt.AlignCenter)
+        self.proof_label.setMinimumWidth(self.proof_label.fontMetrics().horizontalAdvance("第 10000 / 10000 页")+4)
         box.addLayout(_line(_button("上一页", lambda: self.proof_page.setValue(self.proof_page.value()-1)),
                             self.proof_page, self.proof_label,
                             _button("下一页", lambda: self.proof_page.setValue(self.proof_page.value()+1))))
@@ -1286,15 +1533,69 @@ class BatchDialog(QDialog):
         self.proof_toggle.setText("打印列表" if visible else "打印预览")
         self.row_bar.setVisible(not visible)
         for button in self.print_bar.findChildren(QPushButton):
-            if button is not self.proof_toggle:
+            if button in self.proof_tools:
+                button.setVisible(visible)
+            elif button is not self.proof_toggle:
                 button.setVisible(not visible)
         self._queue_proof()
 
+    def _select_proof_row(self, row):
+        if 0 <= row < len(self._paths):
+            target = self.print_target.findData(str(self._paths[row]))
+            if target < 1:
+                return
+            if target == self.print_target.currentIndex():
+                self._locate_target()
+            else:
+                self.print_target.setCurrentIndex(target)
+
+    def _select_proof(self, path):
+        target = self.print_target.findData(str(path))
+        if target > 0:
+            # A later page of the same file must stay visible during a gesture.
+            self._proof_picking = True
+            try:
+                self.print_target.setCurrentIndex(target)
+            finally:
+                self._proof_picking = False
+
+    def _edit_proof(self, path, placement):
+        if path != self._target_path() or path not in self._paths:
+            return
+        self.print_rules[path] = replace(self.print_rules.get(path, PrintRule()), placement=placement)
+        self._proof_picking = True
+        try:
+            self._target_changed()
+        finally:
+            self._proof_picking = False
+        self._paint_proof()
+
+    def _turn_proof(self, direction):
+        cell = next((c for c in self.proof.cells if c.path == self._target_path()), None)
+        if cell:
+            self.proof.rotate(cell, direction)
+        else:
+            angle = (self.print_angle.value()+direction) % 360
+            self.print_auto.setChecked(False)
+            self.print_angle.setValue(angle if angle <= 180 else angle-360)
+            if self.print_scale.currentIndex() == 3:
+                width, height = self.print_width.value(), self.print_height.value()
+                self.print_width.setValue(height)
+                self.print_height.setValue(width)
+
+    def _center_proof(self):
+        self.print_align.setCurrentIndex(4)
+        self.shift_x.setValue(0)
+        self.shift_y.setValue(0)
+
     def _queue_proof(self):
+        self.proof.invalidate()
         if self.isVisible() and self.mode == "print" and self.file_panel.currentIndex() == 1:
             self.proof_timer.start(120)
 
     def _paint_proof(self):
+        self.proof_timer.stop()
+        self.proof.invalidate()
         if self.mode != "print" or self.file_panel.currentIndex() != 1:
             return
         n = self.proof_page.value()
@@ -1306,9 +1607,12 @@ class BatchDialog(QDialog):
             device = QPrinter(QPrinter.HighResolution)
             device.setOutputFormat(QPrinter.PdfFormat)
             self._apply_print_options(device)
-            paper = self._render_pages(device, proof_page=n)
-            self.proof.setPixmap(QPixmap.fromImage(paper).scaled(
-                self.proof.contentsRect().size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            cells = []
+            paper = self._render_pages(device, proof_page=n, proof_cells=cells)
+            size = device.pageLayout().fullRectPixels(device.resolution()).size()
+            if self._target_path() and not any(c.path == self._target_path() for c in cells):
+                self._select_proof(cells[0].path)
+            self.proof.set_sheet(paper, size, cells, self._target_path())
         except Exception as exc:
             self.proof.setText(f"预览失败，请检查设置。\n{exc}")
 
@@ -1566,11 +1870,11 @@ class BatchDialog(QDialog):
         self.prefix, self.postfix = QLineEdit(), QLineEdit()
         self.insert = QLineEdit()
         self.insert.setPlaceholderText("要插入的文字")
-        self.position = _spin(0, 0, 255)
+        self.position = _spin(1, 0, 255)
         self.position.setSpecialValueText("末尾")
-        self.delete_at = _spin(0, 0, 255)
+        self.delete_at = _spin(1, 0, 255)
         self.delete_at.setSpecialValueText("末尾")
-        self.delete_count = _spin(0, 0, 255, " 字")
+        self.delete_count = _spin(1, 1, 255, " 字")
         self.remove_text = QLineEdit()
         self.resolve = QCheckBox("自动解决命名冲突")
         self.hide_main = QCheckBox("隐藏主界面")
@@ -1651,7 +1955,9 @@ class BatchDialog(QDialog):
         self._reset_naming()
         for field in (self.insert, self.remove_text, self.prefix, self.postfix):
             field.clear()
-        self.delete_count.setValue(0)
+        self.delete_count.setValue(1)
+        self.delete_enabled.setChecked(False)
+        self.insert_enabled.setChecked(False)
 
     def _change_only(self):
         self._reset_naming()
@@ -1763,12 +2069,12 @@ class BatchDialog(QDialog):
         self.print_target = _combo(["整批默认"])
         self.print_target.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.print_target.setMinimumContentsLength(8)
-        self.print_target.setAccessibleName("图片调整范围")
+        self.print_target.setAccessibleName("打印调整范围")
         self.print_target.currentIndexChanged.connect(self._target_changed)
         self.reset_placement = _button("恢复默认", self._reset_placement)
-        self.reset_placement.setToolTip("清除本图的独立设置，重新跟随整批默认设置")
+        self.reset_placement.setToolTip("清除本文件的独立设置，重新跟随整批默认设置")
         self.copy_placement = _button("应用到全部", self._copy_placement)
-        self.copy_placement.setToolTip("将当前缩放、位置、旋转应用于所有图片和文档，清除单图设置")
+        self.copy_placement.setToolTip("将当前缩放、位置、旋转应用于所有图片和文档，清除单独设置")
         self.scope_hint = _hint("")
         self.scope_box = QWidget()
         scope = QVBoxLayout(self.scope_box)
@@ -1868,7 +2174,8 @@ class BatchDialog(QDialog):
         if mode == "convert" and self._text_page:
             self.submit.setText("开始添加文字")
             self.preview.setText("预览文字")
-        self.status.setText("请核对右侧改名预览。" if mode == "rename" else "可拖入图片和文件夹。")
+        self.status.setText("拖动位置，滚轮缩放，按住 Ctrl 滚动旋转。文档按文件调整。" if mode == "print"
+                            else "请核对右侧改名预览。" if mode == "rename" else "可拖入图片和文件夹。")
         if mode == "orient":
             self.orient_copy.setChecked(True)
             self._orient_toggle()
@@ -2065,11 +2372,12 @@ class BatchDialog(QDialog):
                        column_first=self.print_flow.currentIndex() == 1,
                        annots=self.print_content.currentIndex() == 0)
 
-    def _render_pages(self, device, *, proof_page=None):
+    def _render_pages(self, device, *, proof_page=None, proof_cells=None):
         layout = self._print_layout()
         return print_pages(device, self._paths, self.print_cols.value(), self.print_rows.value(),
                            self.print_gap.value(), layout.fill, self.print_labels.isChecked(),
-                           self.print_rules, layout, self.print_passwords, proof_page=proof_page)
+                           self.print_rules, layout, self.print_passwords, proof_page=proof_page,
+                           proof_cells=proof_cells)
 
     def _target_path(self):
         name = self.print_target.currentData()
@@ -2083,12 +2391,18 @@ class BatchDialog(QDialog):
         # Absolute paths are stable across sorting, duplicate basenames and page changes.
         target = self._target_path()
         blocked = self.print_target.blockSignals(True)
+        old = self.proof_files.blockSignals(True)
         try:
             self.print_target.clear()
             self.print_target.addItem("整批默认")
+            self.proof_files.clear()
             for row, path in enumerate(self._paths, 1):
-                if path.suffix.lower() in DOCUMENTS:
-                    continue
+                self.proof_files.addItem(f"{row} · {path.name}")
+                self.proof_files.item(row-1).setToolTip(str(path))
+            self.proof_files.setVisible(len(self._paths) > 1)
+            # Keep image indexes stable; list documents after the images.
+            for row, path in sorted(enumerate(self._paths, 1),
+                                    key=lambda entry: entry[1].suffix.lower() in DOCUMENTS):
                 self.print_target.addItem(f"{row} · {path.name}", str(path))
                 index = self.print_target.count() - 1
                 self.print_target.setItemData(index, str(path), Qt.ToolTipRole)
@@ -2097,6 +2411,7 @@ class BatchDialog(QDialog):
             self.scope_box.setVisible(self.print_target.count() > 1)
         finally:
             self.print_target.blockSignals(blocked)
+            self.proof_files.blockSignals(old)
         self._target_changed()
 
     def _scope_status(self):
@@ -2107,9 +2422,9 @@ class BatchDialog(QDialog):
         self.copy_placement.setEnabled(bool(count))
         self.print_target.setToolTip(str(path) if path else "控制所有未单独调整的图片及文档")
         if path is None:
-            self.scope_hint.setText(f"{count} 张图片已单独调整" if count else "选一张图片可单独调整")
+            self.scope_hint.setText(f"{count} 份文件已单独调整" if count else "选中文件可单独调整")
         else:
-            self.scope_hint.setText("本图已单独调整" if custom else "更改仅影响本图")
+            self.scope_hint.setText("本文件已单独调整" if custom else "更改仅影响本文件")
 
     def _target_changed(self):
         path = self._target_path()
@@ -2130,8 +2445,16 @@ class BatchDialog(QDialog):
         finally:
             self._loading_placement = False
         self._scope_status()
-        self._locate_target()
-        self._queue_proof()
+        blocked = self.proof_files.blockSignals(True)
+        try:
+            self.proof_files.setCurrentRow(self._paths.index(path) if path in self._paths else -1)
+        finally:
+            self.proof_files.blockSignals(blocked)
+        self.proof.active = path
+        self.proof.update()
+        if not self._proof_picking:
+            self._locate_target()
+            self._queue_proof()
 
     def _locate_target(self):
         path = self._target_path()
@@ -2141,7 +2464,12 @@ class BatchDialog(QDialog):
                 if p == path:
                     break
                 offset += len(print_sequence(self._print_counts[p], self.print_rules.get(p, PrintRule())))
-            self.proof_page.setValue(1 + offset // (self.print_cols.value() * self.print_rows.value()))
+            per_sheet = self.print_cols.value() * self.print_rows.value()
+            length = len(print_sequence(self._print_counts[path], self.print_rules.get(path, PrintRule())))
+            # A repeated file or a multipage document may already be visible on a later sheet.
+            first = (self.proof_page.value() - 1) * per_sheet
+            if first >= offset + length or first + per_sheet <= offset:
+                self.proof_page.setValue(1 + offset // per_sheet)
 
     def _placement_changed(self):
         if self._loading_placement:

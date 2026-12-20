@@ -84,6 +84,34 @@ class EditorTest(unittest.TestCase):
         self.assertEqual(ed.result_image.getpixel((0, 0))[3], 0)
         self.assertEqual(ed.result_image.getpixel((60, 50)), self.source.getpixel((125, 90)))
 
+    def test_crop_drag_four_edges_and_arrow_nudge(self):
+        ed = self.ed
+        ed.set_mode("crop")
+        ed.set_crop((50, 30, 150, 130))
+        self.drag((50, 80), (30, 82))
+        self.assertEqual(ed.crop_box, (30, 30, 150, 130))
+        self.drag((90, 30), (91, 10))
+        self.assertEqual(ed.crop_box, (30, 10, 150, 130))
+        self.drag((150, 70), (170, 60))
+        self.assertEqual(ed.crop_box, (30, 10, 170, 130))
+        self.drag((100, 130), (88, 120))
+        self.assertEqual(ed.crop_box, (30, 10, 170, 120))
+        QTest.keyClick(ed.view, Qt.Key_Right)
+        QTest.keyClick(ed.view, Qt.Key_Up, Qt.ShiftModifier)
+        QTest.keyClick(ed.view, Qt.Key_Up, Qt.ShiftModifier)
+        self.assertEqual(ed.crop_box, (31, 0, 171, 110))
+
+    def test_crop_drag_aspect_edge_keeps_center_and_stays_inside(self):
+        ed = self.ed
+        ed.set_mode("crop")
+        ed.crop_ratio.setCurrentText("1 ∶ 1")
+        self.drag((200, 80), (160, 60))
+        self.assertEqual(ed.crop_box, (40, 20, 160, 140))
+        self.drag((100, 20), (110, -1))
+        self.assertEqual(ed.crop_box, (30, 0, 170, 140))
+        self.drag((170, 70), (240, 90))
+        self.assertEqual(ed.crop_box, (30, 0, 190, 160))
+
     def test_crop_bounds_aspect_and_resize(self):
         self.assertEqual(_inside_box(QPointF(-1, -1), QPointF(10, 100), (7, 10)), (0, 0, 7, 10))
         self.assertEqual(_inside_box(QPointF(1, 1), QPointF(1, 1), (1, 1)), (0, 0, 1, 1))

@@ -57,7 +57,7 @@ def verify(app, viewer):
             check(win.home.light and win.main_menu_button.isVisible(), "light landing window")
             settings = Preferences(win, win.config)
             settings.tabs.setCurrentIndex(3)
-            check(settings.tabs.count() == 4 and not settings.sample.pixmap().isNull(), "four settings pages and preview")
+            check(settings.tabs.count() == 5 and not settings.sample.pixmap().isNull(), "五页设置与幻灯片预览")
             check(same_icon(settings), "设置图标")
             settings.deleteLater()
             src = base / "示例 2026.png"

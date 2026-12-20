@@ -9,6 +9,11 @@ CRCCheck force
 !include "Win\COM.nsh"
 !include "payload.nsh"
 
+!ifdef SIGN_THUMBPRINT
+!uninstfinalize 'signtool.exe sign /sha1 ${SIGN_THUMBPRINT} /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d 千千看图 "%1"' = 0
+!finalize 'signtool.exe sign /sha1 ${SIGN_THUMBPRINT} /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /d 千千看图 "%1"' = 0
+!endif
+
 !define INSTALL_FOLDER "qianqianView"
 !define ARP_ROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
 !define ARP "${ARP_ROOT}\千千看图"

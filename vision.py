@@ -94,7 +94,8 @@ def components(mask):
     return [box for row in rows for box in sorted(row, key=lambda b: b[0])]
 
 
-def recognize(image):
+def recognize(image, *, regions=None):
+    """Optionally record each text run as Python offsets and unit page bounds."""
     rgb = Image.new("RGB", image.size, "white")
     rgba = image.convert("RGBA")
     rgb.paste(rgba, (0, 0), rgba)
@@ -110,7 +111,7 @@ def recognize(image):
     table = (
         [""] + rec.get_modelmeta().custom_metadata_map["character"].splitlines() + [" "]
     )
-    lines, bottom = [], -1
+    lines, bottom, length = [], -1, 0
     for l, t, r, b in boxes:
         if prob[t:b, l:r].max() < 0.65:
             continue
@@ -134,6 +135,15 @@ def recognize(image):
         ]
         if chars and np.mean([v for _, v in chars]) > 0.45:
             value = "".join(c for c, _ in chars).strip()
+            if not value:
+                continue
+            if lines:
+                length += 1  # The separator is one space or one newline.
+            if regions is not None:
+                rect = (bounds[0] / rgb.width, bounds[1] / rgb.height,
+                        bounds[2] / rgb.width, bounds[3] / rgb.height)
+                regions.append((length, length + len(value), rect))
+            length += len(value)
             if lines and (t + b) / 2 < bottom:
                 lines[-1] += " " + value
             else:

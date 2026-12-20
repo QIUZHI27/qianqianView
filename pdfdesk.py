@@ -215,13 +215,17 @@ def _clean_text(value):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", value)
 
 
-def _read_content(doc, index, rotation, recognize):
-    """Prefer selectable text. Return the detached raster for optional reuse in Word."""
-    text = _clean_text(page_text(doc, index))
+def _read_content(doc, index, rotation, recognize, *, scan_all=False):
+    """Return text, optional detached raster and OCR ranges in display orientation."""
+    text = "" if scan_all and recognize else _clean_text(page_text(doc, index))
     if text.strip() or recognize is None:
-        return text, None
+        return text, None, ()
     image = render_page(doc, index, 3, rotation, preview=True)
-    return _clean_text(recognize(image, index)), image
+    result = recognize(image, index)
+    # Plain-text callbacks are still supported, without guessing any coordinates.
+    value, regions = result if isinstance(result, tuple) else (result, ())
+    text = _clean_text(value)
+    return text, image, regions if text == value else ()
 
 
 def export_text(doc, pages, destination, rotation=0, *, recognize=None):
@@ -230,7 +234,7 @@ def export_text(doc, pages, destination, rotation=0, *, recognize=None):
     found = 0
     with new_file(destination) as stream:
         for index in pages:
-            text, _ = _read_content(doc, index, rotation, recognize)
+            text, _, _ = _read_content(doc, index, rotation, recognize)
             if text.strip():
                 found += 1
             else:
@@ -295,6 +299,7 @@ class DocumentExport(QDialog):
         pixels = image.convertToFormat(QImage.Format.Format_RGB888)
         job = VisionJob(self)
         job.cutout = False
+        job.regions = []
         job.image = Image.frombytes("RGB", (pixels.width(), pixels.height()), bytes(pixels.constBits()),
                                     "raw", "RGB", pixels.bytesPerLine())
         job.output, job.error = None, ""
@@ -309,14 +314,14 @@ class DocumentExport(QDialog):
                 raise RuntimeError(f"第 {index + 1} 页 GPU 识别失败，本次结果未保留。\n"
                                    + (job.error or "请检查本机显卡及识别模型。"))
             self.matches += bool(_clean_text(job.output).strip())
-            return job.output
+            return job.output, tuple(job.regions)
         finally:
             job.deleteLater()
 
     def summary(self):
         if not self.attempts:
             return ""
-        return f"\n扫描页共 {self.attempts} 页，其中 {self.matches} 页识别到文字。请校对识别结果。"
+        return f"\n已识别 {self.attempts} 页，其中 {self.matches} 页检测到文字。请校对识别结果。"
 
     def __enter__(self):
         return self
@@ -418,12 +423,182 @@ def _word_table(doc, index, full_text):
             f'</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(rows)}</w:tbl>')
 
 
+def _scan_grid(image):
+    """Find one high-contrast, axis-aligned grid. Missing complete edges imply merges."""
+    import numpy as np
+    gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
+    pixels = np.frombuffer(gray.constBits(), np.uint8).reshape(gray.height(), gray.bytesPerLine())
+    dark = pixels[:, :gray.width()] < 170
+
+    def rules(mask, minimum, limit):
+        # A run needs to survive on a single scanline, even on a densely printed page.
+        short = mask.shape[0]
+        positions = []
+        candidates = np.flatnonzero(mask.sum(axis=1) >= minimum)
+        if len(candidates) > min(1500, short // 2):
+            return []
+        for pos in candidates:
+            indices = np.flatnonzero(mask[pos])
+            breaks = np.flatnonzero(np.diff(indices) > 3)
+            lengths = indices[np.r_[breaks, -1]] - indices[np.r_[0, breaks + 1]] + 1
+            if lengths.max() < minimum:
+                continue
+            if not positions or pos - positions[-1][1] > 2:
+                positions.append([int(pos), int(pos)])
+            else:
+                positions[-1][1] = int(pos)
+        if not 3 <= len(positions) <= limit or any(b - a > short * .025 for a, b in positions):
+            return []
+        return [(a + b) // 2 for a, b in positions]
+
+    height, width = dark.shape
+    ys = rules(dark, max(18, width // 6), 151)
+    if not ys:
+        return None
+    xs = rules(dark[ys[0]:ys[-1]+1].T, max(14, (ys[-1] - ys[0]) // 5), 33)
+    if not xs or len(xs) * len(ys) > 1800 or any(
+            b - a < 10 for axis in (xs, ys) for a, b in pairwise(axis)):
+        return None
+
+    def edge(mask, pos, a, b):
+        window = mask[max(0, pos-2):pos+3, a+3:b-2]
+        ratio = window.mean(axis=1).max()
+        return True if ratio >= .88 else False if ratio <= .22 else None
+
+    horizontal = [[edge(dark, y, a, b) for a, b in pairwise(xs)] for y in ys]
+    vertical = [[edge(dark.T, x, a, b) for x in xs] for a, b in pairwise(ys)]
+    if (not all(horizontal[0] + horizontal[-1])
+            or not all(row[0] and row[-1] for row in vertical)
+            or any(None in row for row in horizontal + vertical)):
+        return None
+
+    # Collect rectangular spans only. Ambiguous internal borders are left as text.
+    rows = []
+    for i, edges in enumerate(vertical):
+        stops = [j for j, closed in enumerate(edges) if closed]
+        row = {}
+        for j, end in pairwise(stops):
+            above, below = horizontal[i][j:end], horizontal[i+1][j:end]
+            if len(set(above)) != 1 or len(set(below)) != 1:
+                return None
+            if not above[0]:
+                prev = rows[-1].get(j)
+                if prev is None or prev[0] != end:
+                    return None
+                row[j] = (end, "continue", prev[2])
+            else:
+                row[j] = (end, "" if below[0] else "restart", [])
+        rows.append(row)
+    return [x / width for x in xs], [y / height for y in ys], rows
+
+
+def _word_run(value, height, width):
+    """Size runs in half-points with space for ascenders and CJK full-width glyphs."""
+    from unicodedata import east_asian_width
+    units = sum(1 if east_asian_width(c) in "WF" else .57 for c in value)
+    size = max(6, min(144, round(height / 12), int(width / (10 * max(1, units)))))
+    value = escape(value, quote=False)
+    return ('<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="微软雅黑"/>'
+            f'<w:sz w:val="{size}"/></w:rPr><w:t xml:space="preserve">{value}</w:t></w:r>')
+
+
+def _word_grid(grid, runs, paper):
+    """Map OCR ranges to actual Word cells. Preserve headings and footnotes separately."""
+    from bisect import bisect_right
+    xs, ys, rows = grid
+    width, height = paper
+    outside = []
+    occupied = set()
+    for left, top, right, bottom, value in runs:
+        x, y = (left + right) / 2, (top + bottom) / 2
+        if y < ys[0] or y > ys[-1]:
+            outside.append((left, top, right, bottom, value))
+            continue
+        if not xs[0] < x < xs[-1] or not ys[0] < y < ys[-1]:
+            return None  # Side-by-side material needs a more complex layout.
+        i = bisect_right(ys, y) - 1
+        j = max(j for j in rows[i] if xs[j] <= x)
+        end, merge, contents = rows[i][j]
+        if min(right, xs[end]) - max(left, xs[j]) < .8 * (right - left):
+            return None  # One detected word straddles a visible cell edge.
+        contents.append((value, (bottom - top) * height))
+        occupied.add(id(contents))
+    if len(occupied) < 2:
+        return None
+
+    coords = [round(x * width) for x in xs]
+    border = "".join(f'<w:{side} w:val="single" w:sz="6" w:color="30363D"/>'
+                     for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
+    cols = "".join(f'<w:gridCol w:w="{b-a}"/>' for a, b in pairwise(coords))
+    xml = [f'<w:tbl><w:tblPr><w:tblW w:w="{coords[-1]-coords[0]}" w:type="dxa"/>'
+           f'<w:tblInd w:w="{coords[0]}" w:type="dxa"/><w:tblBorders>{border}</w:tblBorders>'
+           f'<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>{cols}</w:tblGrid>']
+    for i, row in enumerate(rows):
+        h = round((ys[i+1] - ys[i]) * height)
+        xml.append(f'<w:tr><w:trPr><w:trHeight w:val="{h}" w:hRule="atLeast"/></w:trPr>')
+        for j, (end, merge, values) in row.items():
+            w = coords[end] - coords[j]
+            span = f'<w:gridSpan w:val="{end-j}"/>' if end-j > 1 else ""
+            if merge:
+                span += f'<w:vMerge w:val="{merge}"/>'
+            body = ""
+            if merge != "continue":
+                body = '<w:r><w:br/></w:r>'.join(_word_run(v, h0, w-220) for v, h0 in values)
+            xml.append(f'<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{span}'
+                       '<w:vAlign w:val="center"/></w:tcPr><w:p><w:pPr>'
+                       f'<w:spacing w:before="0" w:after="0"/></w:pPr>{body}</w:p></w:tc>')
+        xml.append('</w:tr>')
+    xml.append('</w:tbl>')
+    return outside, (ys[0], ys[-1], "".join(xml))
+
+
+def _editable_scan(image, paper, text, regions):
+    """Flow editable paragraphs and one optional table in original page coordinates."""
+    width, height = paper
+    runs = [(*rect, text[a:b]) for a, b, rect in regions]
+    grid = _scan_grid(image)
+    table = _word_grid(grid, runs, paper) if grid else None
+    blocks = []
+    if table:
+        runs, block = table
+        blocks.append(block)
+    lines = []
+    for run in sorted(runs, key=lambda r: (r[1]+r[3], r[0])):
+        if not lines or (run[1]+run[3])/2 > lines[-1][0][3]:
+            lines.append([])
+        lines[-1].append(run)
+    for line in lines:
+        line.sort()
+        top = min(r[1] for r in line)
+        bottom = max(r[3] for r in line)
+        tabs = "".join(f'<w:tab w:val="left" w:pos="{round(r[0]*width)}"/>' for r in line[1:])
+        indent = round(line[0][0] * width)
+        size = max(80, round((bottom - top) * height * 1.12))
+        body = '<w:r><w:tab/></w:r>'.join(
+            _word_run(v, (b-t)*height, (r-l)*width) for l,t,r,b,v in line)
+        xml = (f'<w:p><w:pPr><w:tabs>{tabs}</w:tabs><w:spacing w:before="0" w:after="0" '
+               f'w:line="{size}" w:lineRule="exact"/><w:ind w:left="{indent}"/></w:pPr>{body}</w:p>')
+        blocks.append((top, top + size / height, xml))
+    out = []
+    cursor = 0
+    for top, bottom, xml in sorted(blocks):
+        gap = round((top - cursor) * height)
+        if gap > 0:
+            out.append(f'<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{gap}" '
+                       'w:lineRule="exact"/></w:pPr></w:p>')
+        out.append(xml)
+        cursor = max(cursor, top) + bottom - top
+    return "".join(out)
+
+
 def export_docx(doc, pages, destination, rotation=0, *, mode="text", recognize=None):
-    """Modes: editable content, fixed page artwork, or artwork plus editable content."""
-    if mode not in ("text", "layout", "both"):
+    """Modes: editable text, page artwork, both, or OCR-based editable layout."""
+    if mode not in ("text", "layout", "both", "reflow"):
         raise ValueError("未知 Word 导出方式")
     if not raw.FPDF_GetDocPermissions(doc) & 0x10:
         raise PermissionError("该文档未允许复制内容")
+    if mode == "reflow" and recognize is None:
+        raise ValueError("原页可编辑模式需要本机 GPU 识别")
     rels = "http://schemas.openxmlformats.org/package/2006/relationships"
     office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     drawing = "http://schemas.openxmlformats.org/drawingml/2006"
@@ -457,7 +632,13 @@ def export_docx(doc, pages, destination, rotation=0, *, mode="text", recognize=N
                          '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
                          f'<Application>{PRODUCT}</Application></Properties>')
         for number, index in enumerate(pages, 1):
-            text, image = ("", None) if mode == "layout" else _read_content(doc, index, rotation, recognize)
+            text, image, regions = ("", None, ()) if mode == "layout" else _read_content(
+                doc, index, rotation, recognize, scan_all=mode == "reflow")
+            if mode == "reflow" and regions:
+                paper = _paper_size(doc, index, rotation)
+                start_section(paper)
+                body.append(_editable_scan(image, paper, text, regions))
+                continue
             scanned = image is not None
             before = "<w:pageBreakBefore/>" if number > 1 else ""
             if mode != "text" or not text.strip():
@@ -474,7 +655,7 @@ def export_docx(doc, pages, destination, rotation=0, *, mode="text", recognize=N
                             f'<w:r><w:rPr><w:sz w:val="2"/></w:rPr>{picture}</w:r></w:p>')
                 before = "<w:pageBreakBefore/>"
             if text.strip():
-                if mode == "both":
+                if mode in ("both", "reflow"):
                     start_section()
                     before = ""
                 try:
@@ -684,6 +865,7 @@ class PdfWindow(QMainWindow):
         access = raw.FPDF_GetDocPermissions(self.doc)
         self.can_copy = bool(access & 0x10)
         self.read_pages = {}
+        self.read_regions = {}
         self.scan_panel = None
         self.can_print = bool(access & 0x4)
         self.can_assemble = bool(access & 0x400)
@@ -1270,6 +1452,8 @@ class PdfWindow(QMainWindow):
         self._action(more, "PDF 转 Word（离线）…", self.save_word, enabled=self.can_copy)
         self.read_action = self._action(more, "识别文档文字…", self.read_document_text,
                                         "Ctrl+Shift+T", enabled=self.can_copy)
+        self.scan_action = self._action(more, "整页识别图文混排…",
+                                        lambda: self.read_document_text(scan_all=True), enabled=self.can_copy)
         self.results_action = self._action(more, "查看识别结果", self.show_read_pages, enabled=False)
         self._action(more, "复制本页文字", self.copy_text, "Ctrl+Shift+C", enabled=self.can_copy)
         self._action(more, "提取或重排页面…", self.extract, enabled=self.can_assemble)
@@ -1329,6 +1513,7 @@ class PdfWindow(QMainWindow):
         self._action(self.search_bar, "下一个", self.find, "F3")
         self.case = self._action(self.search_bar, "区分大小写", self._clear_found, checkable=True)
         self.search_bar.addAction(self.read_action)
+        self.search_bar.addAction(self.scan_action)
         self._action(self.search_bar, "关闭查找", self.close_search)
         self.search_bar.hide()
         self.report = QLabel()
@@ -1401,8 +1586,9 @@ class PdfWindow(QMainWindow):
             "从拖动菜单选择框选文字或批注方式。右键批注可编辑或删除。\n"
             "Ctrl+N 新建标签。Ctrl+S 另存带批注的 PDF。\n"
             "Ctrl+Shift+T 选页识别。Ctrl+F 可查找识别结果，Ctrl+Shift+C 复制本页文字。\n"
-            "转 Word 或导出纯文本时可选自动识别扫描页。优先读取文本层，"
-            "无文本层才使用本机 GPU。遇到侧向扫描请先旋转页面。\n"
+            "默认优先读取文本层。图文混排可在查找栏点“整页识别图文混排”，"
+            "用本机 GPU 重新识别整页。识别后可在原页按文字块查找和框选。\n"
+            "转 Word 可选“原页可编辑”还原清晰线框表格。侧向扫描请先旋转。\n"
             "普通 PDF 可通过工具菜单单独确认写回批注并备份原件。")
 
     @guarded
@@ -1422,7 +1608,7 @@ class PdfWindow(QMainWindow):
     def _canvas_menu(self, pos):
         menu = QMenu(self)
         self._note_menu(menu, pos)
-        for label in ("复制所选内容", "复制本页文字", "识别文档文字…", "全选文档文字", "实际大小", "适合页面", "适合宽度",
+        for label in ("复制所选内容", "复制本页文字", "识别文档文字…", "整页识别图文混排…", "全选文档文字", "实际大小", "适合页面", "适合宽度",
                       self.full_action.text(), "打印…", "批量打印…", "发票打印（一页两张）…", "打开所在文件夹"):
             for action in self.actions():
                 if action.text() == label:
@@ -1804,26 +1990,36 @@ class PdfWindow(QMainWindow):
                                         round(rect.height() * 10), self.rotation // 90))
 
     @guarded
-    def read_document_text(self):
+    def read_document_text(self, *, scan_all=False):
         if not self.can_copy or not raw.FPDF_GetDocPermissions(self.doc) & 0x10:
             raise PermissionError("该文档未允许复制内容")
-        pages = self._ask_pages("识别文档文字", current=True, hint=(
-            "优先提取文本层，无文本层的页面使用本机 GPU 识别。\n"
-            "成功后替换上次结果，可用 Ctrl+F 查找。旋转或关闭时清除。\n\n"))
+        prompt = ("用本机 GPU 重新识别整页，包含图片中的文字，已有文本也会重新识别。"
+                  if scan_all else "优先提取文本层，无文本层的页面使用本机 GPU 识别。")
+        pages = self._ask_pages("整页识别图文混排" if scan_all else "识别文档文字", current=True,
+                                hint=prompt + "\n成功后替换上次结果，可用 Ctrl+F 查找。旋转或关闭时清除。\n\n")
         if not pages:
             return
-        results = {}
+        results, positions = {}, {}
         with DocumentExport(self, pages, "识别文档文字") as task:
             for index in task:
-                text, raster = _read_content(self.doc, index, self.rotation, task.recognize)
+                text, raster, regions = _read_content(self.doc, index, self.rotation, task.recognize,
+                                                       scan_all=scan_all)
                 results[index] = (text, raster is not None)
+                if regions:
+                    positions[index] = regions
                 del raster
             summary = task.summary().strip()
         if not any(text.strip() for text, _ in results.values()):
             raise ValueError("没有识别到文字，请检查页面方向和清晰度。"
                              + ("上次结果已保留。" if self.read_pages else ""))
-        self.clear_read_pages()
+        if self.read_pages:
+            self.clear_read_pages()
+        else:
+            # A match in the native text layer cannot index the new OCR transcript.
+            self._clear_found()
+            self.selection = ""
         self.read_pages = results
+        self.read_regions = positions
         if self.scan_panel is None:
             self._build_read_panel()
         self.results_action.setEnabled(True)
@@ -1889,6 +2085,7 @@ class PdfWindow(QMainWindow):
             self._clear_found()
             self.selection = ""
             self.read_pages.clear()
+            self.read_regions.clear()
             self.results_action.setEnabled(False)
             self.scan_panel.hide()
             self.read_page.clear()
@@ -1913,6 +2110,12 @@ class PdfWindow(QMainWindow):
             self.read_text.setTextCursor(cursor)
         self._highlight()
 
+    def _scan_ranges(self, index):
+        sheet = self.rects[index]
+        for a, b, (l, t, r, bottom) in self.read_regions.get(index, ()):
+            yield a, b, QRectF(sheet.x() + l*sheet.width(), sheet.y() + t*sheet.height(),
+                               (r-l)*sheet.width(), (bottom-t)*sheet.height())
+
     def _highlight(self):
         scene = self.view.scene()
         for marker in self.markers:
@@ -1922,7 +2125,12 @@ class PdfWindow(QMainWindow):
             return
         index, start, length = self.found
         if index in self.read_pages and self.read_pages[index][1]:
-            return  # The recognizer supplies plain text, not PDF glyph rectangles.
+            for a, b, bounds in self._scan_ranges(index):
+                if b > start and a < start + length:
+                    mark = scene.addRect(bounds, QPen(Qt.PenStyle.NoPen), QColor(255, 183, 18, 135))
+                    mark.setZValue(2)
+                    self.markers.append(mark)
+            return
         offset = self.rects[index].topLeft()
         with closing(self.doc[index]) as page, closing(page.get_textpage()) as tp:
             conv = self._converter(page, index)
@@ -1968,6 +2176,8 @@ class PdfWindow(QMainWindow):
                                        QTextCursor.MoveMode.KeepAnchor)
                     self.read_text.setTextCursor(cursor)
                     self.read_text.centerCursor()
+                    if self.markers:
+                        self.view.ensureVisible(self.markers[0], 30, 30)
                     self.statusBar().showMessage(f"第 {i + 1} 页扫描识别结果中找到匹配项。F3 继续查找", 5000)
                     return
                 continue
@@ -2019,6 +2229,18 @@ class PdfWindow(QMainWindow):
         selected = []
         for i, rect in self.rects.items():
             if not area.intersects(rect):
+                continue
+            if i in self.read_regions:
+                text = self.read_pages[i][0]
+                parts, last = [], 0
+                for start, stop, bounds in self._scan_ranges(i):
+                    if area.contains(bounds.center()):
+                        if parts:
+                            parts.append("\n" if "\n" in text[last:start] else " ")
+                        parts.append(text[start:stop])
+                        last = stop
+                if parts:
+                    selected.append("".join(parts))
                 continue
             part = area.intersected(rect).translated(-rect.topLeft())
             with closing(self.doc[i]) as page, closing(page.get_textpage()) as tp:
@@ -2153,6 +2375,7 @@ class PdfWindow(QMainWindow):
     @guarded
     def save_word(self):
         modes = {"版面＋可编辑文字（自动识别扫描页）": ("both", True),
+                 "原页可编辑（整页识别文字与表格）": ("reflow", True),
                  "可编辑文字（自动识别扫描页）": ("text", True),
                  "可编辑文字": ("text", False),
                  "高保真版面": ("layout", False),
@@ -2162,11 +2385,14 @@ class PdfWindow(QMainWindow):
             return
         mode, scan = modes[choice]
         note = {"text": "导出段落及可识别的单一规则表格。混排页的插图不会保留。",
+                "reflow": "按原页尺寸和文字位置排版，可还原单个清晰的横竖线框表格。"
+                          "不保留插图和底色，复杂表格可能转为段落。\n"
+                          "每页使用本机 GPU 重新识别，已有文字也需校对。无识别结果时保留原页图片。",
                 "layout": "每页按原样渲染为图片，保留插图和表格外观，文字不可编辑。",
                 "both": "每页保留原版面图片，另附可编辑文字，页数会增加。"}[mode]
-        if scan:
+        if scan and mode != "reflow":
             note += "\n优先读取文本层，仅用本机 GPU 识别无文本层的页面。\n识别结果需校对，未识别出文字的页面保留图片。"
-        elif mode != "layout":
+        elif not scan and mode != "layout":
             note += "\n无文字页保留图片，不进行识别。"
         pages = self._ask_pages("离线转换为 Word", hint=note + "\n\n")
         if not pages:

@@ -743,7 +743,7 @@ class Preferences(QDialog):
                 QCheckBox:disabled {color:#8291a0}
             """)
         forms = []
-        for title in ("常规", "看图习惯", "文件关联", "幻灯片"):
+        for title in ("常规", "看图习惯", "文件关联", "幻灯片", "升级"):
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             panel = QWidget()
@@ -792,6 +792,7 @@ class Preferences(QDialog):
                 ["Ctrl+Alt+" + chr(65 + i) for i in range(26)],
             ),
             ("global", "启用全局截图快捷键", False),
+            ("online_check", "启动时自动检查更新（每天一次）", False),
         ]:
             if key == "order" and config.get("classic"):
                 widget = SlideOrder(config[key])
@@ -818,6 +819,8 @@ class Preferences(QDialog):
                 page = 1
             elif key in ("order", "effect", "interval", "loop", "background"):
                 page = 3
+            elif key == "online_check":
+                page = 4
             forms[page].addRow(label, widget)
             self.pages[key] = page
             self.controls[key] = widget
@@ -847,6 +850,15 @@ class Preferences(QDialog):
         forms[2].addRow(note)
         forms[2].addRow(button("文件关联、默认应用和变动提醒…", lambda: show(parent)))
         forms[2].addRow(button("缩略图、测试与修复…", lambda: thumbnails(parent)))
+        import localdata
+        from updates import check
+        forms[4].insertRow(0, QLabel(f"千千看图  {localdata.VERSION}    ·    Windows x64"))
+        tip = QLabel("检查更新时连接 GitHub，只读取本项目的公开发布信息。"
+                     "发现新版本后由你选择是否下载，不会自动运行安装包。")
+        tip.setWordWrap(True)
+        forms[4].addRow(tip)
+        forms[4].addRow(button("立即检查更新…", lambda: check(self)))
+        forms[4].addRow(button("检查本地升级包…", lambda: localdata.update(self)))
         row = QHBoxLayout()
         if defaults:
             self.restore_tab = button("恢复本页默认", lambda: self.restore(defaults, self.tabs.currentIndex()))

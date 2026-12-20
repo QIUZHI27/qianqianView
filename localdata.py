@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-VERSION = "1.3"
+VERSION = "1.4"
 PRODUCT = "千千看图"
 PROFILE = PRODUCT + ".1"
 # Keep the earlier identifiers only for input compatibility and scratch-file guards.
@@ -31,7 +31,7 @@ def color(value):
 
 def export_data(parent, name):
     values = dict(parent.config)
-    for key in ("global", "music", "pinned", "capture_key"):
+    for key in ("global", "music", "pinned", "capture_key", "online_check"):
         values.pop(key, None)
     data = {
         "format": PROFILE,
@@ -78,7 +78,7 @@ def _parse(raw, config):
     for k, v in doc["options"].items():
         if k == "capture_key":
             continue
-        if k not in opts or k in ("global", "music", "pinned") or type(v) != type(opts[k]):
+        if k not in opts or k in ("global", "music", "pinned", "online_check") or type(v) != type(opts[k]):
             raise ValueError("资料含未知或不允许的设置。")
         if k in maxima and not int(k == "interval") <= v <= maxima[k]:
             raise ValueError("设置超出取值范围。")

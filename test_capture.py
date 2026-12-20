@@ -161,6 +161,34 @@ class CaptureTests(TestCase):
             with Image.open(target) as saved:
                 self.assertEqual(saved.convert("RGBA").tobytes(), d.image.tobytes())
 
+    def test_monitor_switch_is_explicit_and_uses_target_pixel_ratio(self):
+        first, second = SyntheticScreen(1.25), SyntheticScreen(2)
+        d = capture.CaptureDialog(first)
+        d.screens = [first, second]
+        self.addCleanup(d.deleteLater)
+        QTest.keyClick(d, Qt.Key_Tab)
+        self.assertEqual(d.result(), d.SWITCH)
+        self.assertIs(d.next_screen, second)
+        other = capture.CaptureDialog(d.next_screen)
+        self.addCleanup(other.deleteLater)
+        other.screens = d.screens
+        QTest.keyClick(other, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClick(other, Qt.Key_Tab)
+        self.assertIsNone(other.next_screen)
+        self.assertEqual(other.pixels(), QRect(0, 0, 1440, 960))
+        other.accept()
+        self.assertEqual(other.image.size, (1440, 960))
+
+    def test_full_selection_keeps_existing_marks_and_does_not_move_them(self):
+        d = self.dialog(1.25)
+        self.drag(d)
+        before = d.selection
+        d.buttons["rect"].click()
+        self.drag(d, (132, 115), (270, 165))
+        QTest.keyClick(d, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(before, d.selection)
+        self.assertEqual(len(d.marks), 1)
+
     def test_viewer_delivers_only_the_accepted_region_once(self):
         import main
         for accepted in (True, False):

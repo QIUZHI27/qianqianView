@@ -29,13 +29,15 @@ from widgets import button
 
 
 def size_label(n):
-    if n > 1048576:
+    if n < 1024:
+        return f"{n} B"
+    if n >= 1048576:
         return f"{n / 1048576:.2f} MB"
-    return f"{n / 1024:.1f} KB"
+    return f"{n / 1024:.2f} KB"
 
 
 class SaveAs(QDialog):
-    def __init__(self, parent, image, path, frames=1):
+    def __init__(self, parent, image, path, frames=1, *, resize_export=False):
         super().__init__(parent)
         self.setWindowTitle("另存为 · 格式转换")
         self.unique_save = getattr(parent, "config", {}).get("unique_save", False)
@@ -50,8 +52,19 @@ class SaveAs(QDialog):
         preview.setPixmap(QPixmap.fromImage(qimage(copy)))
         form.addRow(preview)
         self.ext = QComboBox()
-        self.ext.addItems([x for x in WRITERS if x not in ("jpeg", "tif")])
+        formats = [x for x in WRITERS if x not in ("jpeg", "tif")]
         current = suffix(path) if path else ""
+        if resize_export:
+            first = ["jpg", "bmp", "png"]
+            formats = first + [ext for ext in formats if ext not in first]
+            # The editor normalizes RGB to RGBA. Only real transparency
+            # requires a lossless default when exporting a resized copy.
+            if "A" in image.getbands():
+                opaque = image.getchannel("A").getextrema() == (255, 255)
+            else:
+                opaque = "transparency" not in image.info
+            current = "jpg" if opaque else "png"
+        self.ext.addItems(formats)
         self.ext.setCurrentText({"jpeg": "jpg", "tif": "tiff"}.get(current, current))
         form.addRow("输出格式", self.ext)
         self.quality = QSpinBox()
@@ -221,9 +234,12 @@ class VisionJob(QThread):
         try:
             import vision
 
-            self.output = (
-                vision.remove_background if self.cutout else vision.recognize
-            )(self.image)
+            if self.cutout:
+                self.output = vision.remove_background(self.image)
+            elif hasattr(self, "regions"):
+                self.output = vision.recognize(self.image, regions=self.regions)
+            else:
+                self.output = vision.recognize(self.image)
         except Exception as e:
             self.error = str(e)
 

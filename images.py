@@ -212,6 +212,13 @@ def thumbnail(path, bounds=(168, 126)):
         return QImage()
 
 
+def resize_filter(source, target):
+    """Avoid ringing around high-contrast edges during large reductions."""
+    if all(t * 4 <= s for s, t in zip(source, target)):
+        return Image.Resampling.BILINEAR
+    return Image.Resampling.LANCZOS
+
+
 def encode(img, ext, quality=92):
     if ext not in WRITERS:
         raise ValueError("请使用支持的导出格式")
@@ -225,8 +232,19 @@ def encode(img, ext, quality=92):
     if fmt == "TIFF":
         opts["compression"] = "tiff_deflate"
     # Do not propagate GPS or stale orientation to exported copies.
-    out = img.copy()
+    if fmt == "PNG" and "transparency" in img.info and img.mode in ("P", "L", "RGB"):
+        out = img.convert("RGBA")
+    else:
+        out = img.copy()
     out.info.clear()
+    if fmt == "PNG":
+        # The viewer normalizes even opaque images to RGBA.  An alpha channel
+        # may be discarded only when every pixel is fully opaque.
+        if out.mode == "RGBA" and out.width * out.height <= 2_000_000:
+            if out.getextrema()[3] == (255, 255):
+                out = out.convert("RGB")
+        if out.width * out.height <= 262144:
+            opts["optimize"] = True
     out.save(stream, format=fmt, **opts)
     return stream.getvalue()
 

@@ -9,6 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QPushButton
 
 from editor import EditorDialog
@@ -124,6 +125,59 @@ class DirectToolTests(TestCase):
         ed.accept()
         self.assertEqual(ed.result_image.size, (100, 58))
 
+    def test_preset_round_trip_preserves_custom_dimensions(self):
+        ed = self.open("resize", classic=True)
+        ed.lock.setChecked(False)
+        ed.width_px.setValue(403)
+        ed.height_px.setValue(237)
+        ed.preset_mode.click()
+        ed.common_sizes.setCurrentIndex(2)
+        ed.preview()
+        self.assertEqual(ed.view.world, (320, 188))
+        self.assertFalse(ed.width_px.isEnabled())
+        ed.pixel_mode.click()
+        ed.preview()
+        self.assertEqual(ed.view.world, (403, 237))
+        ed.preset_mode.click()
+        ed.preview()
+        self.assertEqual(ed.view.world, (320, 188))
+        ed.reset_draft()
+        self.assertTrue(ed.pixel_mode.isChecked())
+        self.assertEqual(ed.view.world, (800, 470))
+        self.assertFalse(ed.save_button.isEnabled())
+
+    def test_comparison_uses_exact_source_for_small_output(self):
+        from dialogs import size_label
+        from images import encode
+        parent = QDialog()
+        parent.config = {"classic": True}
+        parent.path = "测试图.png"
+        self.addCleanup(parent.deleteLater)
+        # Image large enough to trigger the 1280-pixel proxy in the left pane.
+        src = Image.new("RGBA", (1600, 80), "white")
+        for col in range(0, 1600, 3):
+            src.putpixel((col, 22), (200, 10, 45, 255))
+        ed = EditorDialog(src, parent, "resize")
+        self.addCleanup(ed.deleteLater)
+        self.assertFalse(ed.small_file.isEnabled())
+        ed.preset_mode.click()
+        ed.preview()
+        self.assertEqual(ed.before_view.bitmap.width(), 1280)
+        self.assertEqual(ed.view.world, (100, 5))
+        actual = src.resize((100, 5), Image.Resampling.BILINEAR)
+        self.assertIn(size_label(len(encode(actual, "png"))), ed.after_info.text())
+        self.assertEqual(ed._render(ed.current).tobytes(), actual.tobytes())
+        ed.sampling.setCurrentText("像素画 · 最近邻")
+        self.assertEqual(ed._render(ed.current).tobytes(),
+                         src.resize((100, 5), Image.Resampling.NEAREST).tobytes())
+        ed.pixel_mode.click()
+        ed.lock.setChecked(False)
+        ed.width_px.setValue(120000)
+        ed.height_px.setValue(120000)
+        ed.preview()
+        self.assertIn("无效", ed.after_info.text())
+        self.assertFalse(ed.save_requested)
+
     def test_dimension_export_cancel_does_not_apply(self):
         from dialogs import SaveAs
 
@@ -142,6 +196,43 @@ class DirectToolTests(TestCase):
         self.assertTrue(ed.pending())
         ed.reject()
         self.assertIs(ed.result_image, self.source)
+
+    def test_classic_resize_export_uses_actual_alpha_after_normalization(self):
+        from dialogs import SaveAs
+        with TemporaryDirectory() as folder:
+            for alpha, expected in ((255, "jpg"), (254, "png"), (0, "png")):
+                with self.subTest(alpha=alpha):
+                    ed = self.open("resize", classic=True)
+                    ed.parentWidget().path = str(Path(folder) / "source.png")
+                    ed.current = Image.new("RGBA", self.source.size, (33, 45, 65, alpha))
+                    ed.scale_size(50)
+                    def inspect(dlg):
+                        self.assertEqual([dlg.ext.itemText(i) for i in range(3)], ["jpg", "bmp", "png"])
+                        self.assertEqual(dlg.ext.currentText(), expected)
+                        self.assertTrue(dlg.output.text().endswith("_副本." + expected))
+                        return QDialog.Rejected
+                    with patch.object(SaveAs, "exec", inspect):
+                        ed.save_copy()
+                    ed.reject()
+
+    def test_classic_resize_export_returns_to_original_without_committing(self):
+        from dialogs import SaveAs
+        ed = self.open("resize", classic=True)
+        ed.scale_size(50)
+        with TemporaryDirectory() as folder:
+            p = Path(folder) / "sample.png"
+            def save(dlg):
+                dlg.ext.setCurrentText("png")
+                dlg.output.setText(str(p))
+                dlg.save()
+                return dlg.result()
+            with patch.object(SaveAs, "exec", save):
+                ed.save_copy()
+            self.assertFalse(ed.isVisible())
+            self.assertEqual(ed.result(), QDialog.Rejected)
+            self.assertFalse(ed.save_requested)
+            with Image.open(p) as im:
+                self.assertEqual(im.size, (400, 235))
 
     def test_crop_direct_has_initial_selection_and_inline_actions(self):
         ed = self.open("crop")
@@ -288,6 +379,69 @@ class EditSizeTests(TestCase):
         self.assertTrue(self.viewer.dirty)
         self.assertEqual(self.viewer.image.getpixel((0, 0)), (0, 255, 255, 200))
         self.assertFalse(any("缩小编辑" in label for label in self.labels))
+
+    def test_classic_save_requests_confirmation_without_implicit_write(self):
+        self.viewer.config.update(classic=True, optimize=False)
+        def action(editor):
+            editor.scale_size(50)
+            editor.preview()
+            self.assertTrue(editor.save_button.isEnabled())
+            editor.save_button.click()
+            self.assertTrue(editor.save_requested)
+            return editor.result()
+        with patch.object(EditorDialog, "exec", action), patch.object(
+                QMessageBox, "question", return_value=QMessageBox.No) as ask:
+            self.viewer.edit("resize")
+        ask.assert_called_once()
+        self.assertIn("备份", ask.call_args.args[2])
+        self.assertTrue(self.viewer.dirty)
+        self.assertEqual(self.viewer.image.size, (32, 4096))
+        self.assertEqual(self.file.read_bytes(), self.contents)
+        self.assertFalse(list(self.file.parent.glob("*.bak")))
+
+    def test_confirmed_save_writes_exact_quality_and_keeps_backup(self):
+        from images import encode
+        image_file = self.file.with_name("校验.jpg")
+        image = Image.new("RGB", (290, 105), "white")
+        image.paste("red", (0, 0, 110, 55))
+        image.save(image_file, "JPEG")
+        initial = image_file.read_bytes()
+        self.viewer.config.update(classic=True, optimize=False)
+        self.viewer.open_paths([str(image_file)])
+        target = self.viewer.image.resize((145, 52), Image.Resampling.LANCZOS)
+        expected = encode(target, "jpg", 75)
+        def action(editor):
+            editor.scale_size(50)
+            editor.small_file.click()
+            editor.save_button.click()
+            return editor.result()
+        with patch.object(EditorDialog, "exec", action), patch.object(
+                QMessageBox, "question", return_value=QMessageBox.Yes) as ask:
+            self.viewer.edit("resize")
+        ask.assert_called_once()
+        self.assertEqual(image_file.read_bytes(), expected)
+        self.assertEqual(image_file.with_name("校验.jpg.original.bak").read_bytes(), initial)
+        self.assertFalse(self.viewer.dirty)
+
+    def test_crop_on_classic_canvas_supports_toggling_fields_and_double_click(self):
+        self.viewer.config["classic"] = True
+        self.viewer.resize(1070, 700)
+        self.app.processEvents()
+        ed = EditorDialog(Image.new("RGBA", (800, 470), "cyan"), self.viewer, "crop")
+        ed.setAttribute(Qt.WA_DontShowOnScreen)
+        ed.show()
+        self.app.processEvents()
+        self.assertTrue(ed.overlay_crop)
+        self.assertTrue(ed.crop_bar.isVisible())
+        self.assertFalse(ed.crop_ratio.isVisible())
+        ed.crop_options.click()
+        self.app.processEvents()
+        self.assertTrue(ed.crop_ratio.isVisible())
+        ed.crop_options.click()
+        self.app.processEvents()
+        QTest.mouseDClick(ed.view, Qt.LeftButton, pos=ed.view.rect().center())
+        self.assertEqual(ed.result(), QDialog.Accepted)
+        self.assertEqual(ed.result_image.size, (534, 314))
 
     def test_restart_full_size_from_crop(self):
         editor = EditorDialog(self.original, tool="crop", optimize=True)

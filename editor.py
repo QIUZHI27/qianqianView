@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog,
     QFontComboBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
-    QStackedWidget, QVBoxLayout, QWidget, QRadioButton,
+    QStackedWidget, QVBoxLayout, QWidget, QRadioButton, QMenu,
 )
 
 
@@ -35,6 +35,9 @@ RATIOS = {"自由": 0, "原图": None, "1 ∶ 1": 1, "4 ∶ 3": 4 / 3,
           "3 ∶ 4": 3 / 4, "3 ∶ 2": 1.5, "16 ∶ 9": 16 / 9, "9 ∶ 16": 9 / 16}
 RGBA = QImage.Format.Format_RGBA8888
 RESAMPLE = Image.Resampling
+SAMPLING = {"均衡": None, "高质量 · Lanczos": RESAMPLE.LANCZOS,
+            "平滑 · 双三次": RESAMPLE.BICUBIC, "像素画 · 最近邻": RESAMPLE.NEAREST,
+            "双线性": RESAMPLE.BILINEAR, "区域平均": RESAMPLE.BOX}
 HISTORY_BYTES = 192 * 1024 * 1024
 MAX_PIXELS = 100_000_000
 
@@ -250,7 +253,10 @@ class EditSurface(QWidget):
     def __init__(self, editor):
         super().__init__()
         self.editor = editor
-        self.setMinimumSize(260, 200)
+        if editor.direct_resize:
+            self.setMinimumSize(205, 146)
+        else:
+            self.setMinimumSize(260, 200)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         tile = QPixmap(24, 24)
@@ -267,6 +273,7 @@ class EditSurface(QWidget):
         self.panning = None
         self.points = []
         self.moving = None
+        self.edge = None
         self.crop_start = None
         self.compare = False
 
@@ -325,7 +332,7 @@ class EditSurface(QWidget):
 
     def paintEvent(self, event):
         with _painter(self) as p:
-            p.fillRect(self.rect(), QColor("#e9eef4" if self.editor.classic else "#0e1116"))
+            p.fillRect(self.rect(), self.editor.surface_color)
             if self.bitmap.isNull():
                 return
             scale, origin = self.scale(), self.origin()
@@ -350,9 +357,9 @@ class EditSurface(QWidget):
                     shade.addEllipse(box)
                 else:
                     shade.addRect(box)
-                p.fillPath(shade, QColor(5, 10, 12, 172))
+                p.fillPath(shade, QColor(5, 10, 12, 85 if ed.classic else 172))
                 p.setPen(QPen(QColor(255, 255, 255, 145), 1 / scale))
-                for n in (1, 2):
+                for n in (() if ed.overlay_crop else (1, 2)):
                     xx = x + (r - x) * n / 3
                     yy = y + (b - y) * n / 3
                     p.drawLine(QPointF(xx, y), QPointF(xx, b))
@@ -360,14 +367,62 @@ class EditSurface(QWidget):
                 p.setPen(QPen(QColor("#0b86dd" if ed.classic else "#61d1b2"), 1.5 / scale))
                 p.drawRect(box)
                 p.setClipping(False)
-                for xx in (x, r):
-                    for yy in (y, b):
-                        p.fillRect(QRectF(xx - 4 / scale, yy - 4 / scale,
-                                          8 / scale, 8 / scale), QColor("white"))
+                p.resetTransform()
+                for xx in (x, (x+r)/2, r):
+                    for yy in (y, (y+b)/2, b):
+                        if xx == (x+r)/2 and yy == (y+b)/2:
+                            continue
+                        handle = origin + QPointF(xx, yy) * scale
+                        p.fillRect(QRectF(handle.x()-3, handle.y()-3, 6, 6),
+                                   QColor("#148aea" if ed.classic else "white"))
+                if ed.classic:
+                    label = f"{r-x} × {b-y}"
+                    metrics = p.fontMetrics()
+                    width = metrics.horizontalAdvance(label) + 12
+                    height = metrics.height() + 3
+                    pos = origin + QPointF(x, y) * scale
+                    tag = QRectF(_limit(pos.x(), 0, self.width()-width),
+                                 max(0, pos.y()-height-3), width, height)
+                    p.fillRect(tag, QColor(25, 29, 34, 220))
+                    p.setPen(Qt.white)
+                    p.drawText(tag, Qt.AlignCenter, label)
             elif ed.mode == "draw" and self.points:
                 ed.draw_live(p, self.points)
             elif ed.mode == "text":
                 ed.paint_text(p)
+
+    def crop_hit(self, pos):
+        if not self.editor.crop_box or self.editor.mode != "crop":
+            return None
+        x, y, r, b = self.editor.crop_box
+        radius = 6 / self.scale()
+        if not (x-radius <= pos.x() <= r+radius and y-radius <= pos.y() <= b+radius):
+            return None
+        def edge(value, lo, hi):
+            d1, d2 = abs(value-lo), abs(value-hi)
+            return 0 if min(d1, d2) > radius else (-1 if d1 <= d2 else 1)
+        return edge(pos.x(), x, r), edge(pos.y(), y, b)
+
+    def mouseDoubleClickEvent(self, event):
+        if (self.editor.overlay_crop and event.button() == Qt.LeftButton
+                and self.crop_hit(self.point(event.position())) == (0, 0)):
+            self.editor.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def keyPressEvent(self, event):
+        ed = self.editor
+        arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0),
+                  Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
+        if ed.mode == "crop" and ed.crop_box and event.key() in arrows:
+            step = 10 if event.modifiers() & Qt.ShiftModifier else 1
+            x, y, r, b = ed.crop_box
+            dx, dy = arrows[event.key()]
+            dx = _limit(dx * step, -x, self.world[0]-r)
+            dy = _limit(dy * step, -y, self.world[1]-b)
+            ed.set_crop((x+dx, y+dy, r+dx, b+dy))
+        else:
+            super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         if self.compare:
@@ -379,17 +434,19 @@ class EditSurface(QWidget):
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         pos = self.point(event.position())
-        if not QRectF(0, 0, *self.world).contains(pos):
+        hit = self.crop_hit(pos)
+        if hit is None and not QRectF(0, 0, *self.world).contains(pos):
             return
         self.points = [pos]
         self.crop_start = event.position() if ed.mode == "crop" else None
-        if ed.mode == "crop" and ed.crop_box:
+        if hit is not None:
             x, y, r, b = ed.crop_box
-            for xx, yy in ((x, y), (x, b), (r, y), (r, b)):
-                if (pos - QPointF(xx, yy)).manhattanLength() * self.scale() < 14:
-                    self.points[0] = QPointF(r if xx == x else x, b if yy == y else y)
-                    return
-            if x < pos.x() < r and y < pos.y() < b:
+            dx, dy = hit
+            if dx and dy:
+                self.points[0] = QPointF(r if dx < 0 else x, b if dy < 0 else y)
+            elif dx or dy:
+                self.edge = hit, ed.crop_box
+            else:
                 self.moving = ed.crop_box
         elif ed.mode == "text":
             ed.position_text(pos)
@@ -408,12 +465,44 @@ class EditSurface(QWidget):
                     return
                 self.crop_start = None
             self._move(self.point(event.position()))
+        elif self.editor.mode == "crop":
+            hit = self.crop_hit(self.point(event.position()))
+            if hit is None:
+                self.setCursor(Qt.CrossCursor)
+            else:
+                dx, dy = hit
+                self.setCursor((Qt.SizeFDiagCursor if dx == dy else Qt.SizeBDiagCursor)
+                               if dx and dy else Qt.SizeHorCursor if dx else
+                               Qt.SizeVerCursor if dy else Qt.SizeAllCursor)
+
+    def drag_edge(self, pos):
+        (dx, dy), (x, y, r, b) = self.edge
+        # For vertical handles, use the transposed geometry, then map back.
+        if dx:
+            lo, hi, a, z, size, cross = x, r, y, b, *self.world
+            value, direction = round(pos.x()), dx
+        else:
+            lo, hi, a, z, cross, size = y, b, x, r, *self.world
+            value, direction = round(pos.y()), dy
+        fixed = lo if direction > 0 else hi
+        span = _limit((value-fixed)*direction, 1, size-fixed if direction > 0 else fixed)
+        aspect = self.editor.ratio()
+        if aspect:
+            ratio = aspect if dx else 1 / aspect
+            span = min(span, max(1, round(cross * ratio)))
+            other = _limit(round(span / ratio), 1, cross)
+            a = _limit((a+z-other)//2, 0, cross-other)
+            z = a + other
+        lo, hi = sorted((fixed, fixed+direction*span))
+        return (lo, a, hi, z) if dx else (a, lo, z, hi)
 
     def _move(self, pos):
         ed = self.editor
         w, h = self.world
         if ed.mode == "crop":
-            if self.moving is not None:
+            if self.edge is not None:
+                ed.set_crop(self.drag_edge(pos))
+            elif self.moving is not None:
                 x, y, r, b = self.moving
                 delta = pos - self.points[0]
                 dx, dy = _limit(round(delta.x()), -x, w - r), _limit(round(delta.y()), -y, h - b)
@@ -438,6 +527,7 @@ class EditSurface(QWidget):
                 self._move(self.point(event.position()))
             points, self.points = self.points, []
             self.moving = None
+            self.edge = None
             self.crop_start = None
             if self.editor.mode == "draw":
                 self.editor.draw_finish(points)
@@ -488,8 +578,20 @@ class EditorDialog(QDialog):
         self.setObjectName("photoEditor")
         self.classic = getattr(parent, "config", {}).get("classic", False)
         self.direct_resize = self.classic and tool == "resize"
+        self.save_requested = False
+        self.surface_color = QColor("#e9eef4" if self.classic else "#0e1116")
+        canvas = getattr(parent, "canvas", None)
+        self.overlay_crop = bool(tool == "crop" and self.classic and canvas
+                                 and canvas.isVisible() and canvas.width() >= 660
+                                 and canvas.height() >= 350)
+        if self.overlay_crop:
+            self.setWindowFlag(Qt.FramelessWindowHint)
+            viewport = canvas.viewport()
+            self.surface_color = canvas.backgroundBrush().color()
+            self.setGeometry(viewport.rect().translated(viewport.mapToGlobal(viewport.rect().topLeft())))
         if self.direct_resize:
-            self.resize(min(820, int(bounds.width() * .9)), min(748, int(bounds.height() * .86)))
+            self.resize(min(534, int(bounds.width() * .94)), min(526, int(bounds.height() * .91)))
+            self.surface_color = QColor("#eff1f3")
         self.setStyleSheet("""
             QDialog#photoEditor {background:#15191f; color:#e9eef5;}
             QDialog#photoEditor QLabel, QDialog#photoEditor QCheckBox {color:#d9e0e8;}
@@ -511,6 +613,14 @@ class EditorDialog(QDialog):
         """)
         if self.classic:
             classic_dialog(self)
+        if self.direct_resize:
+            self.setStyleSheet(self.styleSheet() + """
+                QDialog#photoEditor QSpinBox, QDialog#photoEditor QComboBox {padding:3px 4px}
+                QDialog#photoEditor QPushButton {padding:5px 10px}
+                QDialog#photoEditor QPushButton#toolLink {background:transparent; border:0;
+                    padding:2px 4px; color:#146ac5;}
+                QDialog#photoEditor QPushButton#toolLink:hover {background:#e1effd}
+            """)
         # An unchanged result must retain the caller's image identity, even
         # when the working canvas has been reduced for editing.
         self.result_image = image
@@ -541,6 +651,11 @@ class EditorDialog(QDialog):
             if dx or dy:
                 self.set_crop((dx, dy, w - dx, h - dy))
                 self._initial_crop = self.crop_box
+            if self.overlay_crop:
+                zoom = canvas.transform().m11()
+                if not self.reduced and zoom * w <= canvas.width() and zoom * h <= canvas.height()-50:
+                    self.view.zoom_to(zoom)
+                self.view.setFocus()
         elif tool == "resize":
             self.width_px.setFocus()
             self.width_px.selectAll()
@@ -582,6 +697,12 @@ class EditorDialog(QDialog):
     def _build_layout(self):
         root = QVBoxLayout(self)
         root.setSpacing(12)
+        if self.direct_resize:
+            root.setContentsMargins(14, 10, 14, 11)
+            root.setSpacing(7)
+        if self.overlay_crop:
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(0)
         tools = QHBoxLayout()
         tools.setSpacing(5)
         self.modes = {}
@@ -603,7 +724,7 @@ class EditorDialog(QDialog):
         compare.pressed.connect(lambda: self.show_original(True))
         compare.released.connect(lambda: self.show_original(False))
         tools.addWidget(compare)
-        if self.direct_resize:
+        if self.direct_resize or self.overlay_crop:
             self.all_tools = QWidget(self)
             self.all_tools.setLayout(tools)
             self.all_tools.hide()
@@ -636,9 +757,13 @@ class EditorDialog(QDialog):
         self.before_info, self.after_info = QLabel(), QLabel()
         for label in (self.before_info, self.after_info):
             label.setAlignment(Qt.AlignCenter)
+            label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
             label.setStyleSheet(("background:#e9f1fa; color:#25384a;" if self.classic
                                  else "background:#212932;") + "border-radius:5px; padding:6px;")
+            if self.direct_resize:
+                label.setStyleSheet("background:#5b6570;color:white;padding:6px 3px;")
+                label.setFixedHeight(2 * label.fontMetrics().lineSpacing() + 16)
         before = QVBoxLayout(self.before_pane)
         before.setContentsMargins(0, 0, 0, 0)
         before.addWidget(self.before_view, 1)
@@ -650,6 +775,10 @@ class EditorDialog(QDialog):
         after.addWidget(self.view, 1)
         after.addWidget(self.after_info)
         mid.addLayout(after, 1)
+        if self.direct_resize:
+            before.setSpacing(0)
+            after.setSpacing(0)
+            mid.setSpacing(10)
         panel = QFrame()
         panel.setObjectName("editPanel")
         panel.setFixedWidth(314)
@@ -673,9 +802,12 @@ class EditorDialog(QDialog):
             self.pages.removeWidget(resize_panel)
             root.addWidget(resize_panel)
             resize_panel.show()
+            self.panel_tip.setTextFormat(Qt.PlainText)
             root.addWidget(self.panel_tip)
         else:
             mid.addWidget(panel)
+            if self.overlay_crop:
+                panel.hide()
         bottom = QHBoxLayout()
         self.undo_button = _button("撤销", self.undo)
         self.redo_button = _button("重做", self.redo)
@@ -686,19 +818,53 @@ class EditorDialog(QDialog):
         self.restore_button = _button("恢复原图", self.restore)
         finish = _button("完成编辑", self.accept)
         finish.setObjectName("finish")
-        for item in (self.undo_button, self.redo_button, self.restore_button,
-                     _button("适应", lambda: self.view.zoom_to()),
-                     _button("1:1", lambda: self.view.zoom_to(1)), self.status):
-            bottom.addWidget(item)
-        bottom.addStretch()
         if self.direct_resize:
-            self.status.hide()
-            bottom.addWidget(_button("另存为其他格式…", self.save_copy))
+            for item in (self.status, self.undo_button, self.redo_button, self.restore_button):
+                item.setParent(self)
+                item.hide()
+            extra = _button("更多 ▾")
+            extra.setObjectName("toolLink")
+            menu = QMenu(extra)
+            for item in (self.undo_button, self.redo_button, self.restore_button):
+                action = menu.addAction(item.text(), item.click)
+                menu.aboutToShow.connect(lambda a=action, b=item: a.setEnabled(b.isEnabled()))
+            menu.addSeparator()
+            menu.addAction("适应窗口", lambda: self.view.zoom_to())
+            menu.addAction("实际大小", lambda: self.view.zoom_to(1))
+            menu.addAction("估算原格式大小", self.estimate_size)
+            extra.clicked.connect(lambda: menu.exec(extra.mapToGlobal(extra.rect().bottomLeft())))
+            bottom.addWidget(extra)
+            bottom.addStretch()
             finish.setText("应用尺寸")
-        bottom.addWidget(_button("取消", self.reject))
-        bottom.addWidget(finish)
+            bottom.addWidget(finish)
+            self.save_button = _button("保存", self.request_save)
+            self.save_button.setToolTip("应用尺寸并请求写回原图。确认后写入并保留备份。")
+            bottom.addWidget(self.save_button)
+            bottom.addWidget(_button("另存为其他格式…", self.save_copy))
+            bottom.addWidget(_button("取消", self.reject))
+        else:
+            if self.overlay_crop:
+                options = _button("裁剪设置")
+                options.setCheckable(True)
+                options.toggled.connect(panel.setVisible)
+                bottom.addWidget(options)
+                self.crop_options = options
+            for item in (self.undo_button, self.redo_button, self.restore_button,
+                         _button("适应", lambda: self.view.zoom_to()),
+                         _button("1:1", lambda: self.view.zoom_to(1)), self.status):
+                bottom.addWidget(item)
+            bottom.addStretch()
+            bottom.addWidget(_button("取消", self.reject))
+            bottom.addWidget(finish)
         root.addLayout(bottom)
-        root.addWidget(_note("滚轮缩放，按住中键或右键拖动画布。编辑结果会返回看图窗口，另存后才会写入文件。"))
+        if not (self.direct_resize or self.overlay_crop):
+            root.addWidget(_note("滚轮缩放，按住中键或右键拖动画布。编辑结果会返回看图窗口，另存后才会写入文件。"))
+
+    def request_save(self):
+        if not self.direct_resize or not self.save_button.isEnabled():
+            return
+        self.accept()
+        self.save_requested = self.result() == QDialog.Accepted
 
     def _slider(self, layout, label, lo, hi, value, slot, suffix=""):
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -763,7 +929,7 @@ class EditorDialog(QDialog):
         self.crop_preview_btn = _button("预览裁剪", self.preview_crop)
         self.crop_export_btn = _button("另存为…", self.save_crop)
         layout.addLayout(_row(self.crop_preview_btn, self.crop_export_btn))
-        layout.addWidget(_note("在图上拖出选框，拖动四角调整大小。拖动框内可平移选区，点击重置本步可重新选取。"))
+        layout.addWidget(_note("拖动边线或四角调整大小，框内拖动可平移。方向键微调 1 像素，按住 Shift 微调 10 像素。"))
         self.crop_bar = QFrame(self.view)
         self.crop_bar.setObjectName("cropActions")
         self.crop_bar.setStyleSheet("""
@@ -774,9 +940,14 @@ class EditorDialog(QDialog):
         actions = QHBoxLayout(self.crop_bar)
         actions.setContentsMargins(4, 3, 4, 3)
         actions.setSpacing(2)
-        for title, callback in (("预览", self.preview_crop), ("另存为", self.save_crop),
-                                ("取消", self.reject), ("完成", self.accept)):
-            actions.addWidget(_button(title, callback))
+        for title, callback, glyph in (("预览", self.preview_crop, "fit"),
+                                       ("另存为", self.save_crop, "save"),
+                                       ("取消", self.reject, ""), ("完成", self.accept, "")):
+            btn = _button(title, callback)
+            if self.classic and glyph:
+                from widgets import icon
+                btn.setIcon(icon(glyph, "#ffffff", 14))
+            actions.addWidget(btn)
         self.crop_bar.hide()
 
     def place_crop_bar(self):
@@ -809,7 +980,8 @@ class EditorDialog(QDialog):
             result = self._render(self.current)
             source = getattr(parent, "path", "")
             photo = getattr(parent, "photo", None)
-            dialog = SaveAs(self, result, source, getattr(photo, "frames", 1))
+            dialog = SaveAs(self, result, source, getattr(photo, "frames", 1),
+                            resize_export=self.direct_resize and getattr(parent, "config", {}).get("classic", False))
             dialog.unique_save = getattr(parent, "config", {}).get("unique_save", False)
             if self.direct_resize:
                 dialog.quality.setValue(self.output_quality())
@@ -817,6 +989,9 @@ class EditorDialog(QDialog):
                 if dialog.exec() == QDialog.Accepted:
                     self.panel_tip.setText("已另存为 " + dialog.result_path)
                     self.panel_tip.setToolTip(dialog.result_path)
+                    if self.direct_resize and getattr(parent, "config", {}).get("classic"):
+                        # Keep viewing the source. Saving a copy does not edit it.
+                        QDialog.reject(self)
             finally:
                 dialog.debounce.stop()
                 dialog.deleteLater()
@@ -896,7 +1071,8 @@ class EditorDialog(QDialog):
         self.common_sizes.currentIndexChanged.connect(self.choose_size)
         layout.addWidget(self.common_sizes)
         self.sampling = QComboBox()
-        self.sampling.addItems(["高质量 · Lanczos", "平滑 · 双三次", "像素画 · 最近邻"])
+        self.sampling.addItems(list(SAMPLING))
+        self.sampling.setCurrentIndex(1)
         self.sampling.currentIndexChanged.connect(self.changed)
         layout.addWidget(self.sampling)
         layout.addWidget(_button("另存为其他格式…", self.save_copy))
@@ -904,17 +1080,17 @@ class EditorDialog(QDialog):
 
     def _quick_size_controls(self, layout):
         layout.setSpacing(6)
-        self.pixel_mode = QRadioButton("指定尺寸")
+        self.pixel_mode = QRadioButton("修改图片尺寸")
         self.pixel_mode.setChecked(True)
         self.preset_mode = QRadioButton("常用尺寸")
         self.size_modes = QButtonGroup(self)
         self.size_modes.addButton(self.pixel_mode)
         self.size_modes.addButton(self.preset_mode)
-        self.width_px = _spin(1, 150000, 1, " px")
-        self.height_px = _spin(1, 150000, 1, " px")
+        self.width_px = _spin(1, 150000, 1, " 像素")
+        self.height_px = _spin(1, 150000, 1, " 像素")
         self.width_px.valueChanged.connect(lambda: self.sync_size(True))
         self.height_px.valueChanged.connect(lambda: self.sync_size(False))
-        self.lock = QCheckBox("保持原图比例")
+        self.lock = QCheckBox("锁定比例")
         self.lock.setChecked(True)
         self.lock.toggled.connect(lambda: self.sync_size(True))
         self.percent = _spin(1, 2000, 100, "%")
@@ -930,10 +1106,11 @@ class EditorDialog(QDialog):
         self.common_sizes.currentIndexChanged.connect(self.choose_size)
         self.common_sizes.setEnabled(False)
         self.sampling = QComboBox()
-        self.sampling.addItems(["高质量 · Lanczos", "平滑 · 双三次", "像素画 · 最近邻"])
+        self.sampling.addItems(list(SAMPLING))
+        self.sampling.setToolTip("均衡模式下，宽高均缩至四分之一及以下时采用双线性抗锯齿，其他尺寸使用 Lanczos。")
         self.sampling.currentIndexChanged.connect(self.changed)
-        self.small_file = QRadioButton("体积较小")
-        self.high_quality = QRadioButton("质量较好")
+        self.small_file = QRadioButton("体积较小（分享）")
+        self.high_quality = QRadioButton("质量较好（浏览）")
         self.qualities = QButtonGroup(self)
         for choice in (self.small_file, self.high_quality):
             self.qualities.addButton(choice)
@@ -941,16 +1118,29 @@ class EditorDialog(QDialog):
         self.small_file.toggled.connect(self.changed)
         self.small_file.setToolTip("另存 JPEG 等有损格式时，默认质量为 75%")
         self.high_quality.setToolTip("另存 JPEG 等有损格式时，默认质量为 92%")
+        ext = Path(getattr(self.parentWidget(), "path", "") or "").suffix.lower()
+        if ext in (".png", ".bmp", ".tif", ".tiff"):
+            for choice in (self.small_file, self.high_quality):
+                choice.setEnabled(False)
+                choice.setToolTip("当前格式使用无损编码。另存为 JPEG 等格式时可单独设置质量。")
         grid = QGridLayout()
+        grid.setVerticalSpacing(4)
+        grid.setHorizontalSpacing(10)
+        grid.setColumnStretch(2, 1)
+        grid.setColumnStretch(3, 1)
         grid.addWidget(self.pixel_mode, 0, 0)
-        grid.addLayout(_row(QLabel("宽"), self.width_px, QLabel("高"), self.height_px, self.lock), 0, 1, 1, 2)
-        grid.addLayout(_row(QLabel("等比缩放"), self.percent_slider, self.percent), 1, 1, 1, 2)
-        grid.addWidget(self.preset_mode, 2, 0)
-        grid.addWidget(self.common_sizes, 2, 1)
-        grid.addWidget(self.sampling, 2, 2)
-        grid.addWidget(QLabel("有损另存质量"), 3, 0)
-        grid.addLayout(_row(self.small_file, self.high_quality), 3, 1)
-        grid.addWidget(_button("估算原格式大小", self.estimate_size), 3, 2)
+        grid.addWidget(QLabel("宽"), 0, 1)
+        grid.addWidget(self.width_px, 0, 2)
+        grid.addWidget(QLabel("高"), 1, 1)
+        grid.addWidget(self.height_px, 1, 2)
+        grid.addWidget(self.lock, 0, 3, 2, 1)
+        grid.addLayout(_row(QLabel("按比例放大缩小"), self.percent_slider, self.percent), 2, 1, 1, 3)
+        grid.addWidget(self.preset_mode, 3, 0)
+        grid.addWidget(self.common_sizes, 3, 1, 1, 2)
+        grid.addWidget(self.sampling, 3, 3)
+        grid.addWidget(QLabel("图片保存方式"), 4, 0)
+        grid.addWidget(self.small_file, 4, 1, 1, 2)
+        grid.addWidget(self.high_quality, 4, 3)
         layout.addLayout(grid)
         self.pixel_mode.toggled.connect(self.switch_size_mode)
 
@@ -958,11 +1148,21 @@ class EditorDialog(QDialog):
         self.common_sizes.setEnabled(not custom)
         for field in (self.width_px, self.height_px, self.lock, self.percent, self.percent_slider):
             field.setEnabled(custom)
+        if self.updating:
+            return
         if not custom:
+            self._manual_size = self.width_px.value(), self.height_px.value(), self.percent.value()
             if self.common_sizes.currentIndex() < 1:
                 self.common_sizes.setCurrentIndex(1)
             else:
                 self.choose_size(self.common_sizes.currentIndex())
+        elif self._manual_size:
+            w, h, percent = self._manual_size
+            with QSignalBlocker(self.width_px), QSignalBlocker(self.height_px):
+                self.width_px.setValue(w)
+                self.height_px.setValue(h)
+            self._show_percent(percent)
+            self.changed()
 
     def estimate_size(self):
         from dialogs import size_label
@@ -1083,6 +1283,7 @@ class EditorDialog(QDialog):
         self.percent.setMaximum(min(2000, max(100, 15000000 // max(w, h))))
         self._show_percent(100)
         if self.direct_resize:
+            self._manual_size = None
             self.pixel_mode.setChecked(True)
         self.common_sizes.clear()
         self.common_sizes.addItem("常用尺寸 · 保持原图比例")
@@ -1091,6 +1292,9 @@ class EditorDialog(QDialog):
             height = max(1, int(h * side / max(w, h)))
             name = "缩略图 " if side == 100 else ""
             self.common_sizes.addItem(f"{name}{width} × {height}", (width, height))
+        if self.direct_resize:
+            self.common_sizes.model().item(0).setEnabled(False)
+            self.common_sizes.setCurrentIndex(1)
         self.preset.setCurrentIndex(0)
         for field in self.controls.values():
             field.setValue(0)
@@ -1103,6 +1307,7 @@ class EditorDialog(QDialog):
         self.remove_logo()
         self.view.points.clear()
         self.view.moving = None
+        self.view.edge = None
         self.view.crop_start = None
         self.updating = False
 
@@ -1140,7 +1345,7 @@ class EditorDialog(QDialog):
         self.panel_tip.setText("每笔立即生效，可用 Ctrl+Z 撤销。" if key == "draw"
                                else "切换工具或完成编辑会应用当前预览。")
         if self.direct_resize:
-            self.panel_tip.setText("应用尺寸后返回看图窗口。另存可选择格式并调整质量，原文件保持不变。")
+            self.panel_tip.setText("应用尺寸仅返回看图窗口。保存会先询问，并在写入前备份原图。")
         self.preview()
         if key == "text":
             self.text.setFocus()
@@ -1190,6 +1395,13 @@ class EditorDialog(QDialog):
             w, h = self.width_px.value(), self.height_px.value()
         self.status.setText(f"  {w} × {h} px    {self.view.scale():.0%}{suffix}")
         pending = self.pending()
+        if self.direct_resize:
+            parent = self.parentWidget()
+            path = getattr(parent, "path", "")
+            eligible = bool(path and Path(path).suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+                            and getattr(getattr(parent, "photo", None), "frames", 0) == 1)
+            has_edits = pending or self.current is not self.original or getattr(parent, "dirty", False)
+            self.save_button.setEnabled(eligible and has_edits and w * h <= MAX_PIXELS)
         self.apply_button.setEnabled(pending)
         self.discard.setEnabled(pending)
         self.undo_button.setEnabled(pending or bool(self.undo_stack))
@@ -1204,7 +1416,10 @@ class EditorDialog(QDialog):
         if self.mode == "resize":
             size = self.width_px.value(), self.height_px.value()
             _check_size(*size)
-            sampling = [RESAMPLE.LANCZOS, RESAMPLE.BICUBIC, RESAMPLE.NEAREST][self.sampling.currentIndex()]
+            from images import resize_filter
+            sampling = SAMPLING[self.sampling.currentText()]
+            if sampling is None:
+                sampling = resize_filter(self.current.size, size)
             if preview:
                 factor = min(1, 1280 / max(size))
                 size = tuple(max(1, round(v * factor)) for v in size)
@@ -1246,25 +1461,36 @@ class EditorDialog(QDialog):
             self._resize_base = (self.current if size == self.current.size
                                  else self.current.resize(size, RESAMPLE.BILINEAR))
             self.before_view.set_picture(self._resize_base, (w, h))
-            title = "修改前" + (f" · {path.name[:18]}" if path.name else "")
+            label = ""
             stamp = getattr(parent, "loaded_stamp", None)
             if self.current is self.original and not self.reduced and not getattr(parent, "dirty", False):
                 if stamp:
-                    title += f" · {size_label(stamp[1])}"
+                    label = f" · {size_label(stamp[1])}"
+            title = "修改前"
+            if path.name:
+                metrics = self.before_info.fontMetrics()
+                available = max(24, 196 - metrics.horizontalAdvance(title + " · " + label))
+                title += " · " + metrics.elidedText(path.name, Qt.ElideMiddle, available)
                 self.before_info.setToolTip(path.name)
+            title += label
             self.before_info.setText(f"{title}\n{kind}   {w} × {h} px")
         w, h = self.width_px.value(), self.height_px.value()
-        rendered = self._render(self._resize_base, preview=True) if self.pending() else self._resize_base
+        # Do not estimate the saved byte count by encoding a resampled proxy.
+        exact = max(w, h) <= 1280 and self.current.width * self.current.height <= 8_000_000
+        base = self.current if exact else self._resize_base
+        rendered = self._render(base, preview=True) if self.pending() else self._resize_base
         self.view.set_picture(rendered, (w, h))
         note = "修改后"
         # Only estimate readily encoded, single stills at their exact output size.
         # Larger previews are downsampled and cannot reliably predict file size.
         ext = kind.lower()
-        if ext in ("jpg", "jpeg", "png", "bmp") and rendered.size == (w, h) and w*h <= 1_000_000:
+        if exact and ext in ("jpg", "jpeg", "png", "bmp") and rendered.size == (w, h) and w*h <= 1_000_000:
             try:
                 note += " · 预计 " + size_label(len(encode(rendered, ext, self.output_quality())))
             except (OSError, ValueError, MemoryError):
                 pass
+        if self.direct_resize and note == "修改后" and ext in ("jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff"):
+            note += " · 更多中可估算大小"
         self.after_info.setText(f"{note}\n{kind}   {w} × {h} px")
         self.after_info.setToolTip("预计大小按原格式另存单帧计算，实际大小取决于保存设置。")
 

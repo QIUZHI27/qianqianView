@@ -94,6 +94,7 @@ DEFAULTS = dict(
     pointer=False,
     loop=True,
     recent=True,
+    online_check=False,
     music="",
 )
 DEFAULTS["global"] = False
@@ -510,8 +511,8 @@ class Viewer(QMainWindow):
         add(vm, "图片管理 / 返回查看", self.manage, "G")
         add(vm, "上一张", lambda: self.turn(-1), "Left", True)
         add(vm, "下一张", lambda: self.turn(1), "Right", True)
-        add(vm, "第一张", lambda: self.display(0), "Home", True)
-        add(vm, "最后一张", lambda: self.display(len(self.paths) - 1), "End", True)
+        self.first_action = add(vm, "第一张", lambda: self.display(0), None, True)
+        self.last_action = add(vm, "最后一张", lambda: self.display(len(self.paths) - 1), None, True)
         add(vm, "适合窗口", lambda: self.canvas.set_mode("fit"), "0", True)
         add(vm, "原始大小", lambda: self.canvas.set_mode("actual"), "1", True)
         add(vm, "适合宽度", lambda: self.canvas.set_mode("width"), "2", True)
@@ -602,6 +603,7 @@ class Viewer(QMainWindow):
         add(sm, "将当前图片设为桌面背景", self.wallpaper, None, True)
         hm = menu("帮助")
         add(hm, "使用说明", self.help, "F1")
+        add(hm, "检查千千看图更新…", self.check_updates)
         add(hm, "检查本地升级包…", lambda: localdata.update(self))
         add(
             hm,
@@ -1485,6 +1487,8 @@ class Viewer(QMainWindow):
             try:
                 if dlg.exec() == QDialog.Accepted:
                     self.commit(dlg.result_image)
+                    if getattr(dlg, "save_requested", False):
+                        self.save_original(quality=dlg.output_quality())
             finally:
                 dlg.deleteLater()
         except Exception as e:
@@ -1526,7 +1530,7 @@ class Viewer(QMainWindow):
             self.set_paths([dlg.result_path])
         return True
 
-    def save_original(self):
+    def save_original(self, *, quality=96):
         self.pause()
         if not self.path or not self.dirty:
             self.statusBar().showMessage("请先打开并编辑一张图片。", 4000)
@@ -1557,7 +1561,7 @@ class Viewer(QMainWindow):
                 != QMessageBox.Yes
             ):
                 return
-            data = images.encode(self.image, ext, 96)
+            data = images.encode(self.image, ext, quality)
             images.write_checked(backup, p.read_bytes())
             if images.stamp(p) != stamp:
                 raise ValueError("文件已变更，写入取消。")
@@ -1618,16 +1622,28 @@ class Viewer(QMainWindow):
         screen = QApplication.screenAt(QCursor.pos()) or self.screen()
         self.hide()
 
-        def finish():
+        def finish(target=screen):
             try:
                 from capture import CaptureDialog
-                dlg = CaptureDialog(screen)
-                if dlg.shot.isNull():
-                    raise ValueError("无法取得屏幕图像")
-                if dlg.exec() == QDialog.Accepted:
-                    self.show()
-                    self.temporary(dlg.image)
-                    self.copy()
+                while True:
+                    dlg = CaptureDialog(target)
+                    try:
+                        dlg.screens = QApplication.screens()
+                        if dlg.shot.isNull():
+                            raise ValueError("无法取得屏幕图像")
+                        result = dlg.exec()
+                        if result == CaptureDialog.SWITCH:
+                            target = dlg.next_screen
+                            if target not in QApplication.screens():
+                                raise ValueError("显示器已断开，请重新截图。")
+                            continue
+                        if result == QDialog.Accepted:
+                            self.show()
+                            self.temporary(dlg.image)
+                            self.copy()
+                        break
+                    finally:
+                        dlg.deleteLater()
             except Exception as e:
                 message(self, e)
             finally:
@@ -1954,6 +1970,9 @@ class Viewer(QMainWindow):
             self.canvas.setBackgroundBrush(QColor(color))
 
     def apply_config(self):
+        prefix = "Ctrl+" if self.config["classic"] else ""
+        self.first_action.setShortcut(prefix + "Home")
+        self.last_action.setShortcut(prefix + "End")
         tint = self.tint or localdata.THEMES[self.config["skin"]]
         appearance.apply(self, tint)
         self.canvas.wheel = self.config["wheel"]
@@ -1967,13 +1986,17 @@ class Viewer(QMainWindow):
         self.snap_action.setShortcut(
             QKeySequence() if self.hotkey.active else QKeySequence(hot)
         )
-        self.capture_btn.setToolTip("截取鼠标所在屏幕  " + hot)
+        self.capture_btn.setToolTip("截取鼠标所在屏幕  " + hot + "，框选前按 Tab 换屏，Ctrl+A 全选")
         if self.config["global"] and not self.hotkey.active:
             self.statusBar().showMessage(
                 "全局截图快捷键已被占用，仅在本窗口有效。", 6000
             )
         if not self.config["recent"]:
             self.forget()
+
+    def check_updates(self, automatic=False):
+        from updates import check
+        check(self, automatic)
 
     def preferences(self):
         self.pause()
@@ -2066,6 +2089,9 @@ class Viewer(QMainWindow):
         if not self.confirm():
             event.ignore()
             return
+        from updates import ReleaseDialog
+        for dialog in self.findChildren(ReleaseDialog):
+            dialog.reject()
         self.stop_slides()
         self.release()
         self.hotkey.bind(False)
@@ -2119,6 +2145,8 @@ if __name__ == "__main__":
         link.attach(win)
         args = link.args
     QTimer.singleShot(500, lambda: integration.check_changes(win))
+    if win.config["online_check"]:
+        QTimer.singleShot(3200, win, lambda: win.check_updates(True))
     if len(args) == 3 and args[0] == "--from-shell":
         action, path = args[1:]
         QTimer.singleShot(0, lambda: win.shell_open(action, path))

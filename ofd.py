@@ -145,7 +145,7 @@ class _Package:
     def image(self, name, *, mask=False):
         data = self.read(name, 32 * MB)
         try:
-            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "TIFF", "BMP", "GIF", "WEBP")) as im:
+            with Image.open(BytesIO(data), formats=("PNG", "JPEG", "JPEG2000", "TIFF", "BMP", "GIF", "WEBP")) as im:
                 pixels = im.width * im.height
                 self.image_pixels += pixels
                 if pixels > 32_000_000 or self.image_pixels > 200_000_000:
@@ -372,38 +372,57 @@ def _bool(value):
 
 
 def _clip_paths(p, node, resources, pkg):
+    """Union the painted areas of a clip, then intersect consecutive clips."""
     for clip in node.findall("Clips/Clip"):
         bounds = QPainterPath()
-        bounds.setFillRule(Qt.FillRule.WindingFill)
         for area in clip.findall("Area"):
+            inherited = _style(area, {}, resources)
             for shape in area:
                 if shape.tag not in ("Path", "Text"):
                     continue
-                x, y, _, _ = _nums(shape.get("Boundary", "0 0 0 0"), 4)
+                style = _style(shape, inherited, resources)
+                x, y, w, h = _nums(shape.get("Boundary", "0 0 0 0"), 4)
                 if shape.tag == "Text":
                     path = QPainterPath()
-                    _draw_text(p, shape, _style(shape, {}, resources), resources, pkg, path)
+                    p.save()
+                    try:
+                        _draw_text(p, shape, style, resources, pkg, path)
+                    finally:
+                        p.restore()
                 else:
                     data = shape.findtext("AbbreviatedData") or ""
                     pkg.vector_budget -= len(data)
                     if pkg.vector_budget < 0:
                         raise ValueError("OFD 路径总长度过大。")
                     path = _path(data)
+                if style.get("Rule") != "Even-Odd":
+                    path.setFillRule(Qt.FillRule.WindingFill)
+                if _bool(style.get("Stroke", False)):
+                    pen = _pen(style, resources)
+                    stroke = QPainterPathStroker(pen).createStroke(path)
+                    path = path.united(stroke) if _bool(style.get("Fill", shape.tag == "Text")) else stroke
+                elif not _bool(style.get("Fill", True)):
+                    continue
                 if shape.get("CTM"):
                     path = QTransform(*_nums(shape.get("CTM"), 6)).map(path)
+                if min(w, h) > 0 and not QRectF(0, 0, w, h).contains(path.boundingRect()):
+                    box = QPainterPath()
+                    box.addRect(0, 0, w, h)
+                    path = path.intersected(box)
                 path.translate(x, y)
                 if area.get("CTM"):
                     path = QTransform(*_nums(area.get("CTM"), 6)).map(path)
-                if shape.get("Rule") == "Even-Odd":
-                    path.setFillRule(Qt.FillRule.OddEvenFill)
-                    bounds = path if bounds.isEmpty() else bounds.united(path)
-                elif bounds.fillRule() == Qt.FillRule.OddEvenFill:
-                    path.setFillRule(Qt.FillRule.WindingFill)
-                    bounds = bounds.united(path)
-                else:
+                if bounds.isEmpty():
+                    bounds = path
+                elif bounds.fillRule() == path.fillRule() and not bounds.boundingRect().intersects(path.boundingRect()):
                     bounds.addPath(path)
-        if not bounds.isEmpty():
-            p.setClipPath(bounds, Qt.ClipOperation.IntersectClip)
+                else:
+                    # addPath alone cancels oppositely wound overlapping areas.
+                    bounds = bounds.united(path)
+        if bounds.isEmpty():
+            return False
+        p.setClipPath(bounds, Qt.ClipOperation.IntersectClip)
+    return True
 
 
 def _glyph_map(node, face):
@@ -461,7 +480,8 @@ def _draw_text(p, node, style, resources, pkg, clip_path=None):
     hscale = _num(style.get("HScale", 1))
     if factor <= 0 or factor > 10 or hscale <= 0 or hscale > 100:
         raise ValueError("OFD 文字尺寸无效。")
-    direction = math.radians(_num(style.get("ReadDirection", 0)))
+    reading = _num(style.get("ReadDirection", 0))
+    direction = math.radians(reading)
     turn = _num(style.get("CharDirection", 0))
     metrics = QFontMetricsF(font, p.device())
     custom = _glyph_map(node, face)
@@ -516,6 +536,10 @@ def _draw_text(p, node, style, resources, pkg, clip_path=None):
                     p.restore()
             advance = (face.raw.advancesForGlyphIndexes([glyph])[0].x() if glyph else
                        metrics.horizontalAdvance(char)) * factor * hscale
+            if (reading - turn) % 180 == 90:
+                # In the absence of explicit deltas, upright vertical runs advance
+                # by one em. HScale changes glyph width, not the line's pitch.
+                advance = factor * 100
             x += dx[min(i, len(dx)-1)] if dx else (0 if dy else advance * math.cos(direction))
             y += dy[min(i, len(dy)-1)] if dy else (0 if dx else advance * math.sin(direction))
         offset += len(raw)
@@ -707,7 +731,8 @@ class _Document:
             if min(width, height) > 0:
                 p.setClipRect(QRectF(0, 0, width, height), Qt.ClipOperation.IntersectClip)
             p.setOpacity(p.opacity() * max(0, min(1, _num(style.get("Alpha", 255)) / 255)))
-            _clip_paths(p, node, resources, self.pkg)
+            if not _clip_paths(p, node, resources, self.pkg):
+                return
             if node.tag == "ImageObject":
                 self._image(p, node, resources, width, height)
                 return

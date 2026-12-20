@@ -1,4 +1,6 @@
 * -text
+*.cer binary
+*.p7s binary
 *.dll binary
 *.exe binary
 *.onnx binary

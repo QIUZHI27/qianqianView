@@ -72,6 +72,29 @@ class ImageTests(unittest.TestCase):
                 self.assertFalse(images.thumbnail(path).isNull())
                 self.assertEqual(src.tobytes(), pixels)
 
+    def test_png_lossless_alpha_and_palette_transparency(self):
+        opaque = Image.new("RGBA", (101, 53), "#8ab6e2")
+        partial = opaque.copy()
+        partial.putpixel((100, 52), (1, 2, 3, 254))
+        palette = Image.new("P", (11, 9), color=0)
+        palette.putpalette([255, 0, 0, 0, 0, 255])
+        palette.putpixel((9, 8), 1)
+        palette.info["transparency"] = bytes([0, 128])
+        for image, mode in [(opaque, "RGB"), (partial, "RGBA"), (palette, "RGBA")]:
+            with self.subTest(mode=image.mode):
+                pixels = image.convert("RGBA").tobytes()
+                data = images.encode(image, "png")
+                with Image.open(BytesIO(data)) as got:
+                    self.assertEqual(got.mode, mode)
+                    self.assertEqual(got.convert("RGBA").tobytes(), pixels)
+                self.assertEqual(image.convert("RGBA").tobytes(), pixels)
+
+    def test_balanced_filter_checks_both_axes(self):
+        source = (800, 480)
+        self.assertEqual(images.resize_filter(source, (200, 120)), Image.Resampling.BILINEAR)
+        for target in [(201, 120), (200, 121), (600, 360), (801, 481)]:
+            self.assertEqual(images.resize_filter(source, target), Image.Resampling.LANCZOS)
+
     def test_qt_channel_order_and_ownership(self):
         src = _sample()
         qi = images.qimage(src)

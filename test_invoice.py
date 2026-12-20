@@ -125,6 +125,21 @@ class InvoiceTests(unittest.TestCase):
         self.assertEqual(p.templates.currentText(), "自定义")
         p.close()
 
+    def test_document_placement_marks_custom_and_template_resets_only_positions(self):
+        p = invoice.InvoicePrint(self.owner, [self.a, self.b])
+        p._set_print_rules([self.a], "2", copies=3)
+        p.print_target.setCurrentIndex(p.print_target.findData(str(self.a)))
+        p.shift_y.setValue(13)
+        self.assertEqual(p.layouts.checkedId(), -1)
+        self.assertEqual(p.templates.currentText(), "自定义")
+        self.assertEqual(p.print_rules[self.a].placement.shift_y, 13)
+        p.layouts.button(2).click()
+        self.assertEqual(p.layouts.checkedId(), 2)
+        self.assertEqual(p.print_rules[self.a], batch.PrintRule("2",3))
+        self.assertEqual(p._print_layout().alignment, 7)
+        self.assertEqual(p._print_layout().shift_y, 0)
+        p.close()
+
     def test_modal_return_preserves_selection_and_print_settings(self):
         calls = []
         def listing(dialog):
